@@ -240,7 +240,8 @@ function renderUi(state: BattleSnapshot): void {
   prepTouchModesEl.classList.toggle('hidden', !isPrep);
   combatTouchActionsEl.classList.toggle('hidden', !showPossessHud);
 
-  const prepTouchMode = simulator.getPrepTouchMode();
+  touchModePlaceBtn.classList.toggle('active', currentPrepTouchMode === 'place');
+  touchModeRemoveBtn.classList.toggle('active', currentPrepTouchMode === 'remove');
 
   if (showPossessHud && state.possessedLabel && state.possessedTeam) {
     possessBadgeEl.textContent = `조종 중: ${state.possessedLabel} (${TEAM_LABELS[state.possessedTeam]})`;
