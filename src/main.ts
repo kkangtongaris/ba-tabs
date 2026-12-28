@@ -56,6 +56,7 @@ const unitButtons = new Map<string, HTMLButtonElement>();
 let wasPaused = false;
 let wasShowingPossessHud = false;
 let lastPhase: BattleSnapshot['phase'] = 'PREP';
+let currentPrepTouchMode: 'place' | 'remove' = 'place';
 let joystickPointerId: number | null = null;
 let attackPointerId: number | null = null;
 let attackLastX = 0;
@@ -240,8 +241,6 @@ function renderUi(state: BattleSnapshot): void {
   combatTouchActionsEl.classList.toggle('hidden', !showPossessHud);
 
   const prepTouchMode = simulator.getPrepTouchMode();
-  touchModePlaceBtn.classList.toggle('active', prepTouchMode === 'place');
-  touchModeRemoveBtn.classList.toggle('active', prepTouchMode === 'remove');
 
   if (showPossessHud && state.possessedLabel && state.possessedTeam) {
     possessBadgeEl.textContent = `조종 중: ${state.possessedLabel} (${TEAM_LABELS[state.possessedTeam]})`;
@@ -374,8 +373,14 @@ bindButton(mobilePossessBtn, () => {
     simulator.triggerPossessFromCenter();
   }
 });
-bindButton(touchModePlaceBtn, () => simulator.setPrepTouchMode('place'));
-bindButton(touchModeRemoveBtn, () => simulator.setPrepTouchMode('remove'));
+bindButton(touchModePlaceBtn, () => {
+  currentPrepTouchMode = 'place';
+  simulator.setPrepTouchMode('place');
+});
+bindButton(touchModeRemoveBtn, () => {
+  currentPrepTouchMode = 'remove';
+  simulator.setPrepTouchMode('remove');
+});
 
 // Virtual joystick events (pointerId로 멀티터치 분리)
 joystickZoneEl.addEventListener('pointerdown', (e: PointerEvent) => {
