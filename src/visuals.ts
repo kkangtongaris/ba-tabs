@@ -1,0 +1,1402 @@
+import * as THREE from 'three';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import type {
+  AnimState,
+  ExSequenceState,
+  ManagedMeshEntry,
+  RagdollState,
+  RuntimeUnit,
+  Team,
+  UnitAnimController,
+  UnitDef,
+  UnitVisual,
+  ProjectileShape,
+} from './types';
+
+interface TeamPalette {
+  main: number;
+  dark: number;
+  accent: number;
+  hp: number;
+}
+
+const TEAM_PALETTES: Record<Team, TeamPalette> = {
+  blue: {
+    main: 0x3b82f6,
+    dark: 0x1e40af,
+    accent: 0x93c5fd,
+    hp: 0x60a5fa,
+  },
+  red: {
+    main: 0xef4444,
+    dark: 0x991b1b,
+    accent: 0xfca5a5,
+    hp: 0xf87171,
+  },
+};
+
+const DEFAULT_MODEL_HEIGHT = 1.6;
+const ANIM_FADE_SECONDS = 0.15;
+const EX_FADE_IN_SECONDS = 0.1;
+const tmpParentQuat = new THREE.Quaternion();
+
+interface CachedGltfAsset {
+  gltf: GLTF;
+  rawSize: THREE.Vector3;
+  rawCenter: THREE.Vector3;
+  rawMinY: number;
+}
+
+const gltfLoader = new GLTFLoader();
+const gltfCache = new Map<string, CachedGltfAsset>();
+const inFlightLoads = new Map<string, Promise<CachedGltfAsset | null>>();
+const loggedClipPaths = new Set<string>();
+const loggedMeshPaths = new Set<string>();
+const failedModelPaths = new Set<string>();
+
+function loadGltfAsset(modelPath: string): Promise<CachedGltfAsset | null> {
+  const cached = gltfCache.get(modelPath);
+  if (cached) return Promise.resolve(cached);
+
+  const pending = inFlightLoads.get(modelPath);
+  if (pending) return pending;
+
+  const promise = new Promise<CachedGltfAsset | null>((resolve) => {
+    gltfLoader.load(
+      modelPath,
+      (gltf) => {
+        gltf.scene.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(gltf.scene);
+        const rawSize = new THREE.Vector3();
+        const rawCenter = new THREE.Vector3();
+        box.getSize(rawSize);
+        box.getCenter(rawCenter);
+        const rawMinY = Number.isFinite(box.min.y) ? box.min.y : 0;
+
+        const asset: CachedGltfAsset = {
+          gltf,
+          rawSize,
+          rawCenter,
+          rawMinY,
+        };
+        gltfCache.set(modelPath, asset);
+        inFlightLoads.delete(modelPath);
+
+        if (!loggedClipPaths.has(modelPath)) {
+          loggedClipPaths.add(modelPath);
+          console.info(
+            `[models] ${modelPath} clips:`,
+            gltf.animations.map((clip) => clip.name),
+          );
+        }
+
+        if (!loggedMeshPaths.has(modelPath)) {
+          loggedMeshPaths.add(modelPath);
+          const meshNames: string[] = [];
+          gltf.scene.traverse((node) => {
+            if (node instanceof THREE.Mesh || node instanceof THREE.SkinnedMesh) {
+              meshNames.push(node.name || '(unnamed)');
+            }
+          });
+          console.info(`[models] ${modelPath} meshes:`, meshNames);
+        }
+
+        resolve(asset);
+      },
+      undefined,
+      (err) => {
+        inFlightLoads.delete(modelPath);
+        if (!failedModelPaths.has(modelPath)) {
+          failedModelPaths.add(modelPath);
+          console.warn(`[models] Failed to load ${modelPath}; using primitive fallback.`, err);
+        }
+        resolve(null);
+      },
+    );
+  });
+
+  inFlightLoads.set(modelPath, promise);
+  return promise;
+}
+
+function findClipByKeywords(
+  clips: readonly THREE.AnimationClip[],
+  keywords: readonly string[],
+  excludes: readonly string[],
+): THREE.AnimationClip | undefined {
+  const lowered = clips.map((clip) => ({ clip, name: clip.name.toLowerCase() }));
+
+  // Prefer keyword matches that avoid conflicting state names.
+  for (const kw of keywords) {
+    const match = lowered.find(
+      (entry) =>
+        entry.name.includes(kw) && !excludes.some((ex) => entry.name.includes(ex)),
+    );
+    if (match) return match.clip;
+  }
+
+  for (const kw of keywords) {
+    const match = lowered.find((entry) => entry.name.includes(kw));
+    if (match) return match.clip;
+  }
+
+  return undefined;
+}
+
+function findFirstExactClip(
+  byExactName: Map<string, THREE.AnimationClip>,
+  names: readonly string[],
+): THREE.AnimationClip | undefined {
+  for (const name of names) {
+    const clip = byExactName.get(name);
+    if (clip) return clip;
+  }
+  return undefined;
+}
+
+function resolveClipForState(
+  clips: readonly THREE.AnimationClip[],
+  def: UnitDef,
+  slot: AnimState,
+  isAltForm: boolean,
+): THREE.AnimationClip | undefined {
+  if (clips.length === 0) return undefined;
+
+  const byExactName = new Map<string, THREE.AnimationClip>();
+  for (const clip of clips) {
+    if (!byExactName.has(clip.name)) {
+      byExactName.set(clip.name, clip);
+    }
+  }
+
+  // 1) Alt form override when active, else base def.anims.
+  const exactName = isAltForm
+    ? (def.altForm?.anims?.[slot] ?? def.anims?.[slot])
+    : def.anims?.[slot];
+  if (typeof exactName === 'string') {
+    const exact = byExactName.get(exactName);
+    if (exact) return exact;
+  } else if (exactName) {
+    for (const name of exactName) {
+      const exact = byExactName.get(name);
+      if (exact) return exact;
+    }
+  }
+
+  // 2) Combat-first heuristics (never fall back to Cafe_* for EX).
+  if (slot === 'idle') {
+    return (
+      findFirstExactClip(byExactName, ['Normal_Idle', 'Normal01_Idle', 'Stand_Idle']) ??
+      findClipByKeywords(
+        clips,
+        ['idle', 'stand', 'wait', 'stay'],
+        ['cafe_', 'ex', 'attack', 'death', 'dead', 'move', 'run', 'walk', 'victory'],
+      ) ??
+      clips[0]
+    );
+  }
+
+  if (slot === 'move') {
+    return (
+      findFirstExactClip(byExactName, ['Move_Ing', 'Normal01_Move_Ing']) ??
+      findClipByKeywords(
+        clips,
+        ['move', 'run', 'walk', 'sprint', 'dash', 'jog'],
+        ['cafe_', 'ex', 'death', 'dead', 'idle', 'victory'],
+      )
+    );
+  }
+
+  if (slot === 'attack') {
+    const attackIngClip = clips.find((clip) => clip.name.toLowerCase().endsWith('_attack_ing'));
+    return (
+      attackIngClip ??
+      findClipByKeywords(
+        clips,
+        ['attack', 'shot', 'shoot', 'fire', 'normal', 'atk'],
+        [
+          'ex',
+          'death',
+          'dead',
+          'idle',
+          'reload',
+          'move',
+          'run',
+          'walk',
+          'attack_delay',
+          'attack_start',
+          'attack_end',
+        ],
+      ) ??
+      findClipByKeywords(
+        clips,
+        ['attack', 'shot', 'shoot', 'fire', 'normal', 'atk'],
+        ['ex', 'death', 'dead', 'idle', 'reload', 'move', 'run', 'walk'],
+      )
+    );
+  }
+
+  if (slot === 'stun') {
+    return (
+      findClipByKeywords(
+        clips,
+        ['vital_panic', 'panic', 'stun'],
+        ['cafe_', 'death', 'dead'],
+      ) ?? resolveClipForState(clips, def, 'idle', isAltForm)
+    );
+  }
+
+  // slot === 'ex': strict non-cafe match only.
+  return findClipByKeywords(
+    clips,
+    ['exs', 'public'],
+    ['cafe_', 'idle', 'move', 'walk', 'run', 'death', 'dead', 'victory'],
+  );
+}
+
+function resolveAttackDelayClip(
+  clips: readonly THREE.AnimationClip[],
+  def: UnitDef,
+  isAltForm: boolean,
+): THREE.AnimationClip | undefined {
+  const attackClip = resolveClipForState(clips, def, 'attack', isAltForm);
+  if (attackClip && /_attack_ing$/i.test(attackClip.name)) {
+    const targetLower = attackClip.name.replace(/_ing$/i, '_Delay').toLowerCase();
+    const matched = clips.find((clip) => clip.name.toLowerCase() === targetLower);
+    if (matched) return matched;
+  }
+
+  if (!isAltForm) {
+    return findClipByKeywords(clips, ['attack_delay'], ['cafe_', 'ex', 'death', 'dead']);
+  }
+
+  return undefined;
+}
+
+function resolveExClipSequence(
+  clips: readonly THREE.AnimationClip[],
+  def: UnitDef,
+  isAltForm: boolean,
+): THREE.AnimationClip[] {
+  if (clips.length === 0) return [];
+
+  const byExactName = new Map<string, THREE.AnimationClip>();
+  for (const clip of clips) {
+    if (!byExactName.has(clip.name)) {
+      byExactName.set(clip.name, clip);
+    }
+  }
+
+  const rawSpec = isAltForm ? (def.altForm?.anims?.ex ?? def.anims?.ex) : def.anims?.ex;
+  if (rawSpec !== undefined) {
+    const names = Array.isArray(rawSpec) ? rawSpec : [rawSpec];
+    const resolved: THREE.AnimationClip[] = [];
+    for (const name of names) {
+      const clip = byExactName.get(name);
+      if (clip) resolved.push(clip);
+    }
+    if (resolved.length > 0) return resolved;
+  }
+
+  // Fallback: single non-cafe EX heuristic clip.
+  const fallback = findClipByKeywords(
+    clips,
+    ['exs', 'public'],
+    ['cafe_', 'idle', 'move', 'walk', 'run', 'death', 'dead', 'victory'],
+  );
+  return fallback ? [fallback] : [];
+}
+
+function getOrCreateAction(
+  anim: UnitAnimController,
+  clip: THREE.AnimationClip,
+): THREE.AnimationAction {
+  const existing = anim.actionsByClip.get(clip.name);
+  if (existing) return existing;
+  const action = anim.mixer.clipAction(clip);
+  anim.actionsByClip.set(clip.name, action);
+  return action;
+}
+
+function detachExListener(anim: UnitAnimController): void {
+  if (anim.exSequence?.onFinished) {
+    anim.mixer.removeEventListener('finished', anim.exSequence.onFinished);
+    anim.exSequence.onFinished = null;
+  }
+}
+
+function syncManagedMeshes(visual: UnitVisual): void {
+  for (const entry of visual.managedMeshes) {
+    entry.node.visible =
+      (entry.showOnEx && visual.isCastingEx) || (entry.showOnAlt && visual.isAltForm);
+  }
+}
+
+function transitionToClip(
+  anim: UnitAnimController,
+  clip: THREE.AnimationClip,
+  state: AnimState,
+  restart = false,
+): void {
+  if (!restart && anim.activeClipName === clip.name && anim.activeState === state) return;
+
+  const nextAction = getOrCreateAction(anim, clip);
+  const prevAction = anim.activeAction;
+
+  if (state === 'attack') {
+    nextAction.reset();
+    nextAction.setLoop(THREE.LoopOnce, 1);
+    nextAction.clampWhenFinished = true;
+    nextAction.setEffectiveTimeScale(1);
+    nextAction.setEffectiveWeight(1);
+    nextAction.play();
+    if (prevAction && prevAction !== nextAction) {
+      prevAction.crossFadeTo(nextAction, ANIM_FADE_SECONDS, false);
+    }
+    anim.attackRemaining = Math.max(0.15, clip.duration);
+  } else {
+    nextAction.setLoop(THREE.LoopRepeat, Infinity);
+    nextAction.clampWhenFinished = false;
+    nextAction.setEffectiveTimeScale(1);
+    if (prevAction && prevAction !== nextAction) {
+      nextAction.reset();
+      nextAction.setEffectiveWeight(1);
+      nextAction.play();
+      prevAction.crossFadeTo(nextAction, ANIM_FADE_SECONDS, false);
+    } else if (!nextAction.isRunning()) {
+      nextAction.reset();
+      nextAction.setEffectiveWeight(1);
+      nextAction.play();
+      if (anim.activeState === null) {
+        nextAction.fadeIn(ANIM_FADE_SECONDS);
+      }
+    }
+  }
+
+  anim.activeAction = nextAction;
+  anim.activeClipName = clip.name;
+  anim.activeState = state;
+}
+
+function buildNormalizedModel(
+  asset: CachedGltfAsset,
+  def: UnitDef,
+): { container: THREE.Group; anim: UnitAnimController | null; managedMeshes: ManagedMeshEntry[] } {
+  // Skeleton-safe clone: independent bones per instance while sharing geometry/materials/textures.
+  const clonedRoot = SkeletonUtils.clone(asset.gltf.scene);
+
+  const targetHeight = def.modelHeight ?? DEFAULT_MODEL_HEIGHT;
+  const rawHeight = asset.rawSize.y;
+  const scale = Number.isFinite(rawHeight) && rawHeight > 0.01 ? targetHeight / rawHeight : 1;
+
+  clonedRoot.scale.setScalar(scale);
+  clonedRoot.position.set(
+    -asset.rawCenter.x * scale,
+    -asset.rawMinY * scale,
+    -asset.rawCenter.z * scale,
+  );
+
+  // Mark shared nodes so disposal never destroys cached GLB geometries/materials/textures.
+  const hiddenSet = def.hiddenMeshes?.length ? new Set(def.hiddenMeshes) : null;
+  const exShowSet = def.exShowMeshes?.length ? new Set(def.exShowMeshes) : null;
+  const altShowSet = def.altForm?.showMeshes?.length ? new Set(def.altForm.showMeshes) : null;
+  const managedMeshes: ManagedMeshEntry[] = [];
+
+  clonedRoot.traverse((node) => {
+    node.userData.sharedAsset = true;
+    const showOnEx = exShowSet ? exShowSet.has(node.name) : false;
+    const showOnAlt = altShowSet ? altShowSet.has(node.name) : false;
+    if (showOnEx || showOnAlt) {
+      managedMeshes.push({ node, showOnEx, showOnAlt });
+      node.visible = false;
+    } else if (hiddenSet && hiddenSet.has(node.name)) {
+      node.visible = false;
+    }
+    if (node instanceof THREE.Mesh) {
+      node.castShadow = true;
+      node.receiveShadow = true;
+    }
+  });
+
+  const container = new THREE.Group();
+  container.rotation.y = def.modelYawOffset ?? 0;
+  container.add(clonedRoot);
+
+  let anim: UnitAnimController | null = null;
+  if (asset.gltf.animations.length > 0) {
+    const mixer = new THREE.AnimationMixer(clonedRoot);
+    anim = {
+      mixer,
+      clips: asset.gltf.animations,
+      actionsByClip: new Map<string, THREE.AnimationAction>(),
+      activeAction: null,
+      activeClipName: null,
+      activeState: null,
+      attackRemaining: 0,
+      exSequence: null,
+      modelRoot: clonedRoot,
+    };
+
+    const idleClip = resolveClipForState(asset.gltf.animations, def, 'idle', false);
+    if (idleClip) {
+      const action = getOrCreateAction(anim, idleClip);
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.clampWhenFinished = false;
+      action.play();
+      anim.activeAction = action;
+      anim.activeClipName = idleClip.name;
+      anim.activeState = 'idle';
+      mixer.update(0);
+    }
+  }
+
+  return { container, anim, managedMeshes };
+}
+
+type VisualBuilder = (
+  palette: TeamPalette,
+  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
+) => THREE.Group;
+
+function makeStdMat(color: number, roughness = 0.55, metalness = 0.12): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
+}
+
+function buildTankVisual(
+  palette: TeamPalette,
+  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
+): THREE.Group {
+  const group = new THREE.Group();
+
+  const torso = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(1.12, 1.24, 0.88), makeStdMat(palette.main, 0.5, 0.2)),
+  );
+  torso.position.set(0, 0.78, 0);
+  group.add(torso);
+
+  const base = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.34, 0.72), makeStdMat(palette.dark, 0.65, 0.25)),
+  );
+  base.position.set(0, 0.17, 0);
+  group.add(base);
+
+  const head = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.42, 0.62), makeStdMat(palette.dark, 0.45, 0.25)),
+  );
+  head.position.set(0, 1.56, 0);
+  group.add(head);
+
+  const visor = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 0.12), makeStdMat(palette.accent, 0.25, 0.35)),
+  );
+  visor.position.set(0, 1.58, 0.32);
+  group.add(visor);
+
+  const shield = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(1.06, 1.18, 0.16), makeStdMat(0x334155, 0.38, 0.5)),
+  );
+  shield.position.set(0.18, 0.82, 0.62);
+  group.add(shield);
+
+  const shieldStripe = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.22, 0.06), makeStdMat(palette.accent, 0.3, 0.3)),
+  );
+  shieldStripe.position.set(0.18, 1.05, 0.71);
+  group.add(shieldStripe);
+
+  return group;
+}
+
+function buildRangedVisual(
+  palette: TeamPalette,
+  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
+): THREE.Group {
+  const group = new THREE.Group();
+
+  const body = registerMesh(
+    new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 0.68, 6, 12), makeStdMat(palette.main, 0.5, 0.1)),
+  );
+  body.position.set(0, 0.72, 0);
+  group.add(body);
+
+  const helmet = registerMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, 0.22, 12), makeStdMat(palette.dark, 0.45, 0.2)),
+  );
+  helmet.position.set(0, 1.38, 0);
+  group.add(helmet);
+
+  const visor = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.16), makeStdMat(palette.accent, 0.25, 0.3)),
+  );
+  visor.position.set(0, 1.24, 0.28);
+  group.add(visor);
+
+  const stock = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, 0.62), makeStdMat(0x1f2937, 0.5, 0.45)),
+  );
+  stock.position.set(0.34, 0.88, 0.32);
+  group.add(stock);
+
+  const barrel = registerMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.92, 8), makeStdMat(0x475569, 0.35, 0.65)),
+  );
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0.34, 0.91, 0.86);
+  group.add(barrel);
+
+  return group;
+}
+
+function buildBomberVisual(
+  palette: TeamPalette,
+  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
+): THREE.Group {
+  const group = new THREE.Group();
+
+  const body = registerMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.5, 0.82, 14), makeStdMat(palette.main, 0.55, 0.15)),
+  );
+  body.position.set(0, 0.52, 0);
+  group.add(body);
+
+  const cap = registerMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 0.3, 12), makeStdMat(palette.dark, 0.45, 0.2)),
+  );
+  cap.position.set(0, 1.06, 0);
+  group.add(cap);
+
+  const visor = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.14, 0.16), makeStdMat(0xfde68a, 0.25, 0.3)),
+  );
+  visor.position.set(0, 1.02, 0.32);
+  group.add(visor);
+
+  const pack = registerMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.32, 14), makeStdMat(0x334155, 0.5, 0.35)),
+  );
+  pack.rotation.x = Math.PI / 2;
+  pack.position.set(0, 0.72, -0.44);
+  group.add(pack);
+
+  const packAccent = registerMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.36, 10), makeStdMat(0xf97316, 0.4, 0.25)),
+  );
+  packAccent.rotation.x = Math.PI / 2;
+  packAccent.position.set(0, 0.72, -0.44);
+  group.add(packAccent);
+
+  const mortar = registerMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.76, 10), makeStdMat(0x1f2937, 0.4, 0.55)),
+  );
+  mortar.rotation.x = Math.PI / 4;
+  mortar.position.set(0, 1.24, 0.18);
+  group.add(mortar);
+
+  return group;
+}
+
+function buildDefaultVisual(
+  palette: TeamPalette,
+  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
+): THREE.Group {
+  const group = new THREE.Group();
+  const body = registerMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.42, 1.2, 12), makeStdMat(palette.main, 0.5, 0.1)),
+  );
+  body.position.set(0, 0.6, 0);
+  group.add(body);
+
+  const marker = registerMesh(
+    new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.16, 0.25), makeStdMat(palette.accent, 0.3, 0.2)),
+  );
+  marker.position.set(0, 0.95, 0.35);
+  group.add(marker);
+
+  return group;
+}
+
+// Visual swap boundary: primitive fallbacks keyed by `visualKey`.
+const VISUAL_BUILDERS: Record<string, VisualBuilder> = {
+  tank: buildTankVisual,
+  ranged: buildRangedVisual,
+  bomber: buildBomberVisual,
+};
+
+export function createArenaVisuals(width: number, depth: number): {
+  group: THREE.Group;
+  floorMesh: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+
+  // Single neutral solid-colored floor for free placement without team zone splits.
+  const floorGeo = new THREE.PlaneGeometry(width, depth);
+  const floorMat = new THREE.MeshStandardMaterial({
+    color: 0xdbe3ec,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+  floorMesh.rotation.x = -Math.PI / 2;
+  floorMesh.receiveShadow = true;
+  group.add(floorMesh);
+
+  // Subtle neutral grid lines so depth and scale remain easy to read.
+  const gridMat = new THREE.LineBasicMaterial({
+    color: 0x94a3b8,
+    transparent: true,
+    opacity: 0.28,
+  });
+  const step = 2;
+  const halfW = width / 2;
+  const halfD = depth / 2;
+  const points: number[] = [];
+
+  for (let x = -halfW; x <= halfW; x += step) {
+    points.push(x, 0.012, -halfD, x, 0.012, halfD);
+  }
+  for (let z = -halfD; z <= halfD; z += step) {
+    points.push(-halfW, 0.012, z, halfW, 0.012, z);
+  }
+  const gridGeo = new THREE.BufferGeometry();
+  gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  group.add(new THREE.LineSegments(gridGeo, gridMat));
+
+  // Subtle low arena perimeter border
+  const borderMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.72 });
+  const sideGeo = new THREE.BoxGeometry(width + 0.6, 0.32, 0.3);
+  const topBorder = new THREE.Mesh(sideGeo, borderMat);
+  topBorder.position.set(0, 0.16, -depth / 2 - 0.15);
+  group.add(topBorder);
+  const bottomBorder = new THREE.Mesh(sideGeo, borderMat);
+  bottomBorder.position.set(0, 0.16, depth / 2 + 0.15);
+  group.add(bottomBorder);
+
+  const endGeo = new THREE.BoxGeometry(0.3, 0.32, depth);
+  const leftBorder = new THREE.Mesh(endGeo, borderMat);
+  leftBorder.position.set(-width / 2 - 0.15, 0.16, 0);
+  group.add(leftBorder);
+  const rightBorder = new THREE.Mesh(endGeo, borderMat);
+  rightBorder.position.set(width / 2 + 0.15, 0.16, 0);
+  group.add(rightBorder);
+
+  return { group, floorMesh };
+}
+
+export function createPlacementMarker(): THREE.Mesh {
+  const geo = new THREE.RingGeometry(0.55, 0.72, 24);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x2563eb,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.65,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.04;
+  mesh.visible = false;
+  return mesh;
+}
+
+export function updatePlacementMarker(
+  marker: THREE.Mesh,
+  visible: boolean,
+  x: number,
+  z: number,
+  team: Team,
+  radius: number,
+): void {
+  marker.visible = visible;
+  if (!visible) return;
+  marker.position.set(x, 0.04, z);
+  const scale = Math.max(0.75, radius * 1.25);
+  marker.scale.set(scale, scale, 1);
+  const mat = marker.material as THREE.MeshBasicMaterial;
+  mat.color.setHex(TEAM_PALETTES[team].main);
+}
+
+function attachExternalModel(visual: UnitVisual, def: UnitDef, asset: CachedGltfAsset): void {
+  if (visual.disposed) return;
+
+  // Replace primitive fallback children cleanly.
+  const oldChildren = [...visual.modelOffset.children];
+  for (const child of oldChildren) {
+    visual.modelOffset.remove(child);
+    disposeObject3D(child);
+  }
+
+  const { container, anim, managedMeshes } = buildNormalizedModel(asset, def);
+  visual.modelOffset.add(container);
+  visual.usingExternalModel = true;
+  visual.anim = anim;
+  visual.managedMeshes = managedMeshes;
+  syncManagedMeshes(visual);
+
+  const modelHeight = def.modelHeight ?? DEFAULT_MODEL_HEIGHT;
+  visual.hpBarGroup.position.y = Math.max(1.95, modelHeight + 0.38);
+}
+
+export function createUnitVisual(def: UnitDef, team: Team, unitId: number): UnitVisual {
+  const palette = TEAM_PALETTES[team];
+  const root = new THREE.Group();
+  root.userData.unitId = unitId;
+
+  const registerMesh = (mesh: THREE.Mesh): THREE.Mesh => {
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  // Start with primitive fallback immediately; swap in GLB asynchronously when configured.
+  const builder =
+  (def.visualKey ? VISUAL_BUILDERS[def.visualKey] : undefined) ?? buildDefaultVisual;
+  const fallbackModel = builder(palette, registerMesh);
+  const modelOffset = new THREE.Group();
+  modelOffset.add(fallbackModel);
+
+  const bodyGroup = new THREE.Group();
+  bodyGroup.add(modelOffset);
+  root.add(bodyGroup);
+
+  const modelHeight = def.modelHeight ?? DEFAULT_MODEL_HEIGHT;
+  const ragdollPivotY = Math.max(0.58, modelHeight * 0.48);
+
+  // Invisible hit-proxy cylinder for reliable right-click removal regardless of skeletal pose.
+  const proxyRadius = Math.max(def.radius, 0.56);
+  const hitProxy = new THREE.Mesh(
+    new THREE.CylinderGeometry(proxyRadius, proxyRadius, modelHeight, 10),
+    new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+    }),
+  );
+  hitProxy.position.y = modelHeight * 0.5;
+  hitProxy.userData.unitId = unitId;
+  hitProxy.userData.isHitProxy = true;
+  root.add(hitProxy);
+
+  // Clear flat team-indicator disc + outer ring on the ground under each unit's feet.
+  const ringRadius = Math.max(def.radius * 0.96, 0.58);
+  const baseDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(ringRadius, 24),
+    new THREE.MeshBasicMaterial({
+      color: palette.main,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    }),
+  );
+  baseDisc.rotation.x = -Math.PI / 2;
+  baseDisc.position.y = 0.025;
+  root.add(baseDisc);
+
+  const baseRing = new THREE.Mesh(
+    new THREE.RingGeometry(ringRadius * 0.78, ringRadius, 24),
+    new THREE.MeshBasicMaterial({
+      color: palette.main,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    }),
+  );
+  baseRing.rotation.x = -Math.PI / 2;
+  baseRing.position.y = 0.03;
+  root.add(baseRing);
+
+  // Compact bright yellow spinning stun halo above head/halo (below HP bar).
+  const stunRing = new THREE.Mesh(
+    new THREE.TorusGeometry(Math.max(0.32, def.radius * 0.56), 0.05, 8, 24),
+    new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
+  );
+  stunRing.rotation.x = Math.PI / 2;
+  stunRing.position.set(0, modelHeight + 0.14, 0);
+  stunRing.visible = false;
+  root.add(stunRing);
+
+  // Minimal floating HP bar
+  const hpBarGroup = new THREE.Group();
+  hpBarGroup.position.set(0, Math.max(1.95, modelHeight + 0.38), 0);
+  const barWidth = Math.max(0.9, def.radius * 1.55);
+  const barHeight = 0.12;
+
+  const hpBg = new THREE.Mesh(
+    new THREE.PlaneGeometry(barWidth, barHeight),
+    new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide }),
+  );
+  hpBarGroup.add(hpBg);
+
+  const fillGeo = new THREE.PlaneGeometry(barWidth - 0.04, barHeight - 0.04);
+  fillGeo.translate((barWidth - 0.04) / 2, 0, 0);
+  const hpBarFill = new THREE.Mesh(
+    fillGeo,
+    new THREE.MeshBasicMaterial({ color: palette.hp, side: THREE.DoubleSide }),
+  );
+  hpBarFill.position.set(-(barWidth - 0.04) / 2, 0, 0.01);
+  hpBarGroup.add(hpBarFill);
+
+  root.add(hpBarGroup);
+
+  const visual: UnitVisual = {
+    root,
+    bodyGroup,
+    modelOffset,
+    hitProxy,
+    managedMeshes: [],
+    stunRing,
+    ragdollPivotY,
+    hpBarFill,
+    hpBarGroup,
+    shakeTimer: 0,
+    shakeIntensity: 0,
+    walkPhase: 0,
+    usingExternalModel: false,
+    anim: null,
+    isCastingEx: false,
+    isAltForm: false,
+    exTimerFallback: 0,
+    selfHidden: false,
+    disposed: false,
+  };
+
+  if (def.modelPath) {
+    const cached = gltfCache.get(def.modelPath);
+    if (cached) {
+      attachExternalModel(visual, def, cached);
+    } else {
+      loadGltfAsset(def.modelPath).then((asset) => {
+        if (!asset || visual.disposed) return;
+        attachExternalModel(visual, def, asset);
+      });
+    }
+  }
+
+  return visual;
+}
+
+export function triggerHitShake(visual: UnitVisual, intensity = 0.12): void {
+  visual.shakeTimer = 0.16;
+  visual.shakeIntensity = Math.max(visual.shakeIntensity, Math.min(0.24, intensity));
+}
+
+export function launchDeathRagdoll(
+  unit: RuntimeUnit,
+  hitDirX: number,
+  hitDirZ: number,
+  impulse: number,
+  initialVy = 0,
+): RagdollState {
+  const dirLen = Math.hypot(hitDirX, hitDirZ);
+  const nx = dirLen > 1e-4 ? hitDirX / dirLen : Math.cos(Math.random() * Math.PI * 2);
+  const nz = dirLen > 1e-4 ? hitDirZ / dirLen : Math.sin(Math.random() * Math.PI * 2);
+
+  // Use the real computed knockback/mass impulse with clear minimum launch lift & clamped top end.
+  const clampedImpulse = Math.max(1.8, Math.min(20, impulse));
+  const horiz = Math.max(4.4, clampedImpulse * (0.85 + Math.random() * 0.2));
+  const vy = Math.max(5.6, Math.min(13.5, 4.8 + clampedImpulse * 0.56 + initialVy * 0.4));
+
+  // Shift model so bodyGroup rotates around its center of mass instead of its feet.
+  const pivotY = unit.visual.ragdollPivotY;
+  unit.visual.modelOffset.position.set(0, -pivotY, 0);
+  unit.visual.bodyGroup.position.set(0, 0, 0);
+  unit.visual.hpBarGroup.visible = false;
+  unit.y = Math.max(unit.y, pivotY);
+
+  // Freeze skeletal animation pose and hide stun/EX overlays on death.
+  cancelExVisual(unit.visual);
+  unit.visual.stunRing.visible = false;
+  if (unit.visual.anim) {
+    unit.visual.anim.attackRemaining = 0;
+  }
+
+  const spinScale = Math.min(2.1, 0.9 + clampedImpulse * 0.085);
+  const sign = Math.random() > 0.5 ? 1 : -1;
+  const rx = Math.max(-14, Math.min(14, (nz * 7.8 + sign * 3.4 + (Math.random() - 0.5) * 4.2) * spinScale));
+  const ry = Math.max(-10, Math.min(10, (Math.random() - 0.5) * 7.5 * spinScale));
+  const rz = Math.max(-14, Math.min(14, (-nx * 7.8 + (Math.random() - 0.5) * 4.2) * spinScale));
+
+  const pitchOrRoll = Math.random() > 0.32;
+  const lieSign = Math.random() > 0.5 ? 1 : -1;
+
+  return {
+    vx: nx * horiz + (Math.random() - 0.5) * 1.4,
+    vy,
+    vz: nz * horiz + (Math.random() - 0.5) * 1.4,
+    rx,
+    ry,
+    rz,
+    bounces: 0,
+    settled: false,
+    settlePitch: pitchOrRoll ? lieSign * (Math.PI / 2) : 0,
+    settleRoll: pitchOrRoll ? 0 : lieSign * (Math.PI / 2),
+    settleHeight: Math.max(0.42, unit.def.radius * 0.72),
+  };
+}
+
+export function stepDeathRagdoll(unit: RuntimeUnit, dt: number, boundsX: number, boundsZ: number): void {
+  const r = unit.ragdoll;
+  if (!r) return;
+
+  const { root, bodyGroup } = unit.visual;
+  if (!r.settled) {
+    const gravity = 20.5;
+    r.vy -= gravity * dt;
+
+    unit.x += r.vx * dt;
+    unit.y += r.vy * dt;
+    unit.z += r.vz * dt;
+
+    const maxX = boundsX - 0.45;
+    const maxZ = boundsZ - 0.45;
+    if (Math.abs(unit.x) > maxX) {
+      unit.x = Math.sign(unit.x) * maxX;
+      r.vx *= -0.45;
+    }
+    if (Math.abs(unit.z) > maxZ) {
+      unit.z = Math.sign(unit.z) * maxZ;
+      r.vz *= -0.45;
+    }
+
+    bodyGroup.rotation.x += r.rx * dt;
+    bodyGroup.rotation.y += r.ry * dt;
+    bodyGroup.rotation.z += r.rz * dt;
+
+    if (unit.y <= r.settleHeight) {
+      unit.y = r.settleHeight;
+      if (r.bounces < 3 && Math.abs(r.vy) > 1.35) {
+        r.vy = -r.vy * 0.45;
+        r.vx *= 0.64;
+        r.vz *= 0.64;
+        r.rx *= 0.58;
+        r.ry *= 0.55;
+        r.rz *= 0.58;
+        r.bounces += 1;
+      } else {
+        r.vy = 0;
+        r.vx *= 0.35;
+        r.vz *= 0.35;
+        r.settled = true;
+      }
+    }
+  } else {
+    unit.x += r.vx * dt;
+    unit.z += r.vz * dt;
+    const drag = Math.exp(-5.2 * dt);
+    r.vx *= drag;
+    r.vz *= drag;
+    if (Math.abs(r.vx) < 0.02) r.vx = 0;
+    if (Math.abs(r.vz) < 0.02) r.vz = 0;
+
+    unit.y = r.settleHeight;
+    const blend = Math.min(1, dt * 8.5);
+    bodyGroup.rotation.x += (r.settlePitch - bodyGroup.rotation.x) * blend;
+    bodyGroup.rotation.z += (r.settleRoll - bodyGroup.rotation.z) * blend;
+    bodyGroup.position.set(0, 0, 0);
+  }
+
+  root.position.set(unit.x, unit.y, unit.z);
+  root.rotation.y = unit.yaw;
+}
+
+export function startExVisual(
+  visual: UnitVisual,
+  def: UnitDef,
+  isAltForm: boolean,
+  effectiveFireDelay: number,
+  onStepStart?: (stepIndex: number, sequenceLength: number) => void,
+): void {
+  visual.isCastingEx = true;
+  visual.isAltForm = isAltForm;
+  visual.exTimerFallback = 0;
+  syncManagedMeshes(visual);
+
+  const anim = visual.anim;
+  if (!anim) {
+    visual.exTimerFallback = Math.max(effectiveFireDelay, 0.25);
+    onStepStart?.(0, 1);
+    return;
+  }
+
+  const clips = resolveExClipSequence(anim.clips, def, isAltForm);
+  if (clips.length === 0) {
+    visual.exTimerFallback = Math.max(effectiveFireDelay, 0.25);
+    onStepStart?.(0, 1);
+    return;
+  }
+
+  detachExListener(anim);
+  const timeScale = def.ex?.animTimeScale ?? 1;
+  const seq: ExSequenceState = {
+    clips,
+    stepIndex: 0,
+    activeAction: null,
+    timeScale,
+    onStepStart,
+    onFinished: null,
+  };
+  anim.exSequence = seq;
+  anim.attackRemaining = 0;
+
+  const playStep = (index: number, prevAction: THREE.AnimationAction | null): void => {
+    const clip = seq.clips[index];
+    const nextAction = getOrCreateAction(anim, clip);
+    nextAction.reset();
+    nextAction.setLoop(THREE.LoopOnce, 1);
+    nextAction.clampWhenFinished = false;
+    nextAction.setEffectiveTimeScale(seq.timeScale);
+    nextAction.play();
+
+    if (prevAction && prevAction !== nextAction) {
+      prevAction.crossFadeTo(nextAction, EX_FADE_IN_SECONDS, false);
+    } else {
+      nextAction.fadeIn(EX_FADE_IN_SECONDS);
+    }
+
+    seq.stepIndex = index;
+    seq.activeAction = nextAction;
+    anim.activeAction = nextAction;
+    anim.activeClipName = clip.name;
+    anim.activeState = 'ex';
+    seq.onStepStart?.(index, seq.clips.length);
+  };
+
+  const onFinished = (event: { action: THREE.AnimationAction }): void => {
+    if (anim.exSequence !== seq || event.action !== seq.activeAction) return;
+
+    if (seq.stepIndex + 1 < seq.clips.length) {
+      playStep(seq.stepIndex + 1, seq.activeAction);
+      return;
+    }
+
+    detachExListener(anim);
+    anim.exSequence = null;
+    anim.activeAction = null;
+    anim.activeClipName = null;
+    anim.activeState = null;
+    visual.isCastingEx = false;
+    syncManagedMeshes(visual);
+  };
+
+  seq.onFinished = onFinished;
+  anim.mixer.addEventListener('finished', onFinished);
+  playStep(0, anim.activeAction);
+}
+
+export function cancelExVisual(visual: UnitVisual): void {
+  visual.isCastingEx = false;
+  visual.exTimerFallback = 0;
+  if (visual.anim) {
+    detachExListener(visual.anim);
+    const seq = visual.anim.exSequence;
+    if (seq) {
+      if (seq.activeAction) {
+        seq.activeAction.stop();
+      }
+      visual.anim.exSequence = null;
+      visual.anim.activeAction = null;
+      visual.anim.activeClipName = null;
+      visual.anim.activeState = null;
+    }
+  }
+  syncManagedMeshes(visual);
+}
+
+export function setAltFormVisual(visual: UnitVisual, isAltForm: boolean): void {
+  if (visual.isAltForm === isAltForm) return;
+  visual.isAltForm = isAltForm;
+  syncManagedMeshes(visual);
+}
+
+export function setUnitSelfHidden(visual: UnitVisual, hidden: boolean): void {
+  visual.selfHidden = hidden;
+  visual.bodyGroup.visible = !hidden;
+  if (hidden) {
+    visual.hpBarGroup.visible = false;
+    visual.stunRing.visible = false;
+  }
+}
+
+export function billboardUnitHealthBar(
+  unit: RuntimeUnit,
+  cameraQuaternion: THREE.Quaternion,
+): void {
+  if (!unit.alive || unit.visual.selfHidden) {
+    unit.visual.hpBarGroup.visible = false;
+    return;
+  }
+
+  const { hpBarGroup } = unit.visual;
+  if (!hpBarGroup.visible || !hpBarGroup.parent) return;
+
+  hpBarGroup.parent.updateWorldMatrix(true, false);
+  hpBarGroup.parent.getWorldQuaternion(tmpParentQuat);
+  hpBarGroup.quaternion.copy(tmpParentQuat).invert().multiply(cameraQuaternion);
+}
+
+export function updateUnitVisual(
+  unit: RuntimeUnit,
+  dt: number,
+  _cameraQuaternion: THREE.Quaternion,
+  isMoving: boolean,
+  attackTriggered: boolean,
+  inCombat = false,
+): void {
+  const visual = unit.visual;
+
+  // Positional hit shake decays rapidly (white hit flash removed).
+  let shakeX = 0;
+  let shakeZ = 0;
+  if (visual.shakeTimer > 0) {
+    visual.shakeTimer = Math.max(0, visual.shakeTimer - dt);
+    const s = (visual.shakeTimer / 0.16) * visual.shakeIntensity;
+    shakeX = (Math.random() - 0.5) * 2 * s;
+    shakeZ = (Math.random() - 0.5) * 2 * s;
+    if (visual.shakeTimer === 0) {
+      visual.shakeIntensity = 0;
+    }
+  }
+
+  if (!unit.alive) {
+    visual.hpBarGroup.visible = false;
+    return;
+  }
+
+  visual.root.position.set(unit.x, unit.y, unit.z);
+  visual.root.rotation.y = unit.yaw;
+
+  const altFormChanged = visual.isAltForm !== unit.isAltForm;
+  if (altFormChanged) {
+    visual.isAltForm = unit.isAltForm;
+    syncManagedMeshes(visual);
+  }
+
+  if (visual.exTimerFallback > 0) {
+    visual.exTimerFallback = Math.max(0, visual.exTimerFallback - dt);
+    if (visual.exTimerFallback === 0) {
+      cancelExVisual(visual);
+    }
+  }
+
+  const isStunned = unit.stunTimer > 0;
+  visual.stunRing.visible = isStunned && !visual.selfHidden;
+  if (visual.stunRing.visible) {
+    visual.stunRing.rotation.z += dt * 4.5;
+  }
+
+  if (visual.anim) {
+    const anim = visual.anim;
+    if (isStunned) {
+      anim.attackRemaining = 0;
+      const stunClip = resolveClipForState(anim.clips, unit.def, 'stun', unit.isAltForm);
+      if (stunClip) {
+        transitionToClip(anim, stunClip, 'stun');
+      }
+      anim.mixer.update(dt);
+    } else if (visual.isCastingEx) {
+      // Hold EX clip sequence exclusively until its final 'finished' event fires.
+      anim.mixer.update(dt);
+    } else {
+      if (anim.attackRemaining > 0) {
+        anim.attackRemaining = Math.max(0, anim.attackRemaining - dt);
+      }
+
+      if (attackTriggered) {
+        const attackClip = resolveClipForState(anim.clips, unit.def, 'attack', unit.isAltForm);
+        if (attackClip) {
+          transitionToClip(anim, attackClip, 'attack', true);
+        }
+      }
+
+      if (anim.attackRemaining <= 0 && anim.activeState !== 'ex') {
+        if (!isMoving && inCombat) {
+          const delayClip = resolveAttackDelayClip(anim.clips, unit.def, unit.isAltForm);
+          if (delayClip) {
+            transitionToClip(anim, delayClip, 'idle');
+          } else if (altFormChanged || anim.activeState !== 'attack') {
+            const idleClip = resolveClipForState(anim.clips, unit.def, 'idle', unit.isAltForm);
+            if (idleClip) {
+              transitionToClip(anim, idleClip, 'idle');
+            }
+          }
+        } else {
+          const targetState: AnimState = isMoving ? 'move' : 'idle';
+          let targetClip = resolveClipForState(anim.clips, unit.def, targetState, unit.isAltForm);
+          if (!targetClip && targetState === 'move') {
+            targetClip = resolveClipForState(anim.clips, unit.def, 'idle', unit.isAltForm);
+          }
+          if (targetClip) {
+            transitionToClip(anim, targetClip, targetState);
+          }
+        }
+      }
+
+      anim.mixer.update(dt);
+    }
+    visual.bodyGroup.position.set(shakeX, 0, shakeZ);
+    visual.bodyGroup.rotation.set(0, 0, 0);
+  } else {
+    // Primitive fallback animation: subtle walk bob + windup lean.
+    const speed = Math.hypot(unit.vx, unit.vz);
+    if (speed > 0.2) {
+      visual.walkPhase += dt * (6 + speed * 2);
+    }
+    const bob = speed > 0.2 ? Math.abs(Math.sin(visual.walkPhase)) * 0.12 : 0;
+
+    let windupLean = 0;
+    if (unit.pendingFire && unit.def.fireDelay > 0) {
+      const denom =
+        unit.pendingFire.kind === 'ex' && unit.def.ex
+          ? Math.max(0.05, unit.def.ex.fireDelay / Math.max(unit.def.ex.animTimeScale ?? 1, 0.1))
+          : unit.def.fireDelay;
+      const progress = 1 - Math.max(0, Math.min(1, unit.pendingFire.timer / denom));
+      windupLean = -Math.sin(progress * Math.PI) * 0.22;
+    }
+
+    visual.bodyGroup.position.set(shakeX, bob, shakeZ);
+    visual.bodyGroup.rotation.set(windupLean, 0, 0);
+  }
+
+  unit.isCastingEx = visual.isCastingEx;
+
+  // Update floating HP bar (orientation applied per-frame right before render).
+  const ratio = Math.max(0, Math.min(1, unit.hp / unit.def.maxHp));
+  visual.hpBarGroup.visible = !visual.selfHidden && ratio < 1;
+  visual.hpBarFill.scale.x = Math.max(0.001, ratio);
+}
+
+export function disposeUnitVisual(visual: UnitVisual): void {
+  visual.disposed = true;
+  if (visual.anim) {
+    detachExListener(visual.anim);
+    visual.anim.mixer.stopAllAction();
+    visual.anim.mixer.uncacheRoot(visual.anim.modelRoot);
+    visual.anim = null;
+  }
+  disposeObject3D(visual.root);
+}
+
+export function createProjectileVisual(
+  kind: 'projectile' | 'arc_aoe',
+  team: Team,
+  radius?: number,
+  color?: number,
+  length?: number,
+  shape: ProjectileShape = 'default',
+): THREE.Object3D {
+  const palette = TEAM_PALETTES[team];
+  if (kind === 'arc_aoe') {
+    const r = radius ?? 0.28;
+    const emissive = color ?? 0xf97316;
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(r, 12, 10),
+      new THREE.MeshStandardMaterial({
+        color: color !== undefined ? color : 0x1f2937,
+        emissive,
+        emissiveIntensity: color !== undefined ? 0.55 : 0.45,
+        roughness: 0.3,
+      }),
+    );
+    mesh.castShadow = true;
+    return mesh;
+  }
+
+  const r = radius ?? 0.14;
+  const c = color ?? palette.accent;
+  if (shape === 'missile') {
+    const len = length ?? 2.2;
+    const group = new THREE.Group();
+    const headLen = len * 0.26;
+    const bodyLen = len * 0.48;
+    const tailLen = len * 0.26;
+
+    // 앞쪽 뾰족한 탄두 (+Z가 진행 방향)
+    const headGeo = new THREE.ConeGeometry(r * 0.95, headLen, 8);
+    headGeo.rotateX(Math.PI / 2);
+    const head = new THREE.Mesh(
+      headGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    );
+    head.position.z = bodyLen * 0.5 + headLen * 0.5;
+    group.add(head);
+
+    // 몸통 (기존 색 유지)
+    const bodyGeo = new THREE.CylinderGeometry(r * 0.95, r * 0.72, bodyLen, 8);
+    bodyGeo.rotateX(Math.PI / 2);
+    const body = new THREE.Mesh(
+      bodyGeo,
+      new THREE.MeshBasicMaterial({ color: c }),
+    );
+    group.add(body);
+
+    // 뒤쪽 추진 꼬리 (-Z 방향으로 가늘어지는 잔상)
+    const tailGeo = new THREE.ConeGeometry(r * 0.72, tailLen, 8);
+    tailGeo.rotateX(-Math.PI / 2);
+    const tailColor = new THREE.Color(c).lerp(new THREE.Color(0xffffff), 0.45);
+    const tail = new THREE.Mesh(
+      tailGeo,
+      new THREE.MeshBasicMaterial({
+        color: tailColor,
+        transparent: true,
+        opacity: 0.78,
+      }),
+    );
+    tail.position.z = -bodyLen * 0.5 - tailLen * 0.5;
+    group.add(tail);
+
+    return group;
+  }
+
+  if (length !== undefined && length > r * 2) {
+    // Orient elongated tracer along +Z so lookAt(nextPos) aligns it to velocity.
+    const geo = new THREE.CapsuleGeometry(r, Math.max(0.05, length - r * 2), 6, 10);
+    geo.rotateX(Math.PI / 2);
+    const mesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({
+        color: c,
+        emissive: c,
+        emissiveIntensity: 0.78,
+        roughness: 0.2,
+      }),
+    );
+    mesh.castShadow = true;
+    return mesh;
+  }
+
+  if (color !== undefined || (radius !== undefined && radius > 0.2)) {
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(r, 12, 10),
+      new THREE.MeshStandardMaterial({
+        color: c,
+        emissive: c,
+        emissiveIntensity: 0.65,
+        roughness: 0.25,
+      }),
+    );
+    mesh.castShadow = true;
+    return mesh;
+  }
+
+  return new THREE.Mesh(
+    new THREE.SphereGeometry(r, 8, 6),
+    new THREE.MeshBasicMaterial({ color: c }),
+  );
+}
+
+export function disposeObject3D(obj: THREE.Object3D): void {
+  obj.traverse((child) => {
+    // Skip cached GLB nodes so shared geometries/materials/textures stay intact.
+    if (child.userData.sharedAsset) return;
+    if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+      child.geometry.dispose();
+      if (Array.isArray(child.material)) {
+        for (const m of child.material) m.dispose();
+      } else {
+        child.material.dispose();
+      }
+    }
+  });
+}

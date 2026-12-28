@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>3D 전투 시뮬레이터</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        font-family: -apple-system, BlinkMacSystemFont, 'Malgun Gothic', 'Segoe UI', sans-serif;
+        background: #dbeafe;
+        user-select: none;
+      }
+
+      #canvas-container {
+        position: fixed;
+        inset: 0;
+      }
+
+      .hud-top {
+        position: fixed;
+        top: 14px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        pointer-events: none;
+        z-index: 30;
+      }
+
+      .status-pill {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 8px 18px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.8);
+        color: #f8fafc;
+        backdrop-filter: blur(8px);
+        box-shadow: 0 6px 20px rgba(15, 23, 42, 0.22);
+      }
+
+      .dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+      }
+
+      .dot.blue {
+        background: #60a5fa;
+      }
+
+      .dot.red {
+        background: #f87171;
+      }
+
+      .divider {
+        width: 1px;
+        height: 18px;
+        background: rgba(248, 250, 252, 0.25);
+      }
+
+      .status-pill .divider {
+        height: 24px;
+      }
+
+      .team-count {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-width: 64px;
+        font-size: 14px;
+        font-weight: 700;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .phase-stack {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        min-width: 48px;
+      }
+
+      .phase-badge {
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.1;
+        letter-spacing: 0.03em;
+        color: #e2e8f0;
+        white-space: nowrap;
+      }
+
+      .speed-badge {
+        font-size: 9px;
+        line-height: 1;
+        letter-spacing: 1px;
+        padding-left: 1px;
+        color: #94a3b8;
+        white-space: nowrap;
+      }
+
+      .speed-badge.fast-2 {
+        color: #7dd3fc;
+      }
+
+      .speed-badge.fast-3 {
+        color: #fde047;
+      }
+
+      .result-banner {
+        padding: 7px 22px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.9);
+        font-size: 18px;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+        text-align: center;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.35);
+      }
+
+      .result-banner.blue {
+        border: 2px solid #60a5fa;
+        color: #bfdbfe;
+      }
+
+      .result-banner.red {
+        border: 2px solid #f87171;
+        color: #fecaca;
+      }
+
+      .result-banner.draw {
+        border: 2px solid #e2e8f0;
+        color: #f8fafc;
+      }
+
+      .possess-badge {
+        padding: 4px 14px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.82);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        color: #f8fafc;
+        font-size: 12px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .possess-badge.blue {
+        border-color: rgba(96, 165, 250, 0.75);
+        color: #bfdbfe;
+      }
+
+      .possess-badge.red {
+        border-color: rgba(248, 113, 113, 0.75);
+        color: #fecaca;
+      }
+
+      .crosshair {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        width: 18px;
+        height: 18px;
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        z-index: 15;
+      }
+
+      .crosshair::before,
+      .crosshair::after {
+        content: '';
+        position: absolute;
+        background: rgba(255, 255, 255, 0.95);
+        box-shadow: 0 0 3px rgba(15, 23, 42, 0.9);
+      }
+
+      .crosshair::before {
+        top: 50%;
+        left: 0;
+        width: 100%;
+        height: 2px;
+        transform: translateY(-50%);
+      }
+
+      .crosshair::after {
+        left: 50%;
+        top: 0;
+        width: 2px;
+        height: 100%;
+        transform: translateX(-50%);
+      }
+
+      .hud-bottom {
+        position: fixed;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        z-index: 10;
+      }
+
+      .panel {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        border-radius: 14px;
+        background: rgba(15, 23, 42, 0.8);
+        color: #f8fafc;
+        backdrop-filter: blur(8px);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+      }
+
+      .ex-indicator {
+        font-size: 13px;
+        font-weight: 700;
+        color: #f8fafc;
+        background: rgba(15, 23, 42, 0.84);
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        padding: 5px 14px;
+        border-radius: 999px;
+        white-space: nowrap;
+        pointer-events: none;
+      }
+
+      .ex-indicator.ready {
+        border-color: rgba(56, 189, 248, 0.85);
+        color: #bae6fd;
+      }
+
+      .ex-indicator.alt {
+        box-shadow: 0 0 12px rgba(34, 211, 238, 0.35);
+      }
+
+      .possess-hp {
+        position: relative;
+        width: 240px;
+        height: 18px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.84);
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        overflow: hidden;
+        pointer-events: none;
+      }
+
+      .possess-hp-fill {
+        height: 100%;
+        transition: width 0.08s linear;
+      }
+
+      .possess-hp-fill.blue {
+        background: #3b82f6;
+      }
+
+      .possess-hp-fill.red {
+        background: #ef4444;
+      }
+
+      .possess-hp-text {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        font-weight: 700;
+        color: #f8fafc;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+      }
+
+      button {
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(30, 41, 59, 0.9);
+        color: #f8fafc;
+        padding: 8px 14px;
+        border-radius: 9px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.12s ease, transform 0.08s ease, border-color 0.12s ease;
+      }
+
+      button:hover:not(:disabled) {
+        background: rgba(51, 65, 85, 0.95);
+      }
+
+      button:active:not(:disabled) {
+        transform: translateY(1px);
+      }
+
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      button.active {
+        background: #f8fafc;
+        color: #0f172a;
+        border-color: #f8fafc;
+      }
+
+      button.team-blue.active {
+        background: #3b82f6;
+        border-color: #93c5fd;
+        color: #ffffff;
+      }
+
+      button.team-red.active {
+        background: #ef4444;
+        border-color: #fca5a5;
+        color: #ffffff;
+      }
+
+      button.primary {
+        background: #10b981;
+        border-color: #6ee7b7;
+        color: #052e16;
+      }
+
+      button.primary:hover:not(:disabled) {
+        background: #34d399;
+      }
+
+      .pause-overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(15, 23, 42, 0.48);
+        backdrop-filter: blur(4px);
+        z-index: 20;
+      }
+
+      .pause-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        padding: 26px 34px;
+        min-width: 240px;
+        border-radius: 16px;
+        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        color: #f8fafc;
+        box-shadow: 0 18px 48px rgba(15, 23, 42, 0.42);
+      }
+
+      .pause-title {
+        font-size: 22px;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+      }
+
+      .pause-actions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        width: 100%;
+      }
+
+      .pause-actions button {
+        width: 100%;
+        padding: 10px 16px;
+        font-size: 14px;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="canvas-container"></div>
+
+    <div class="hud-top">
+      <div class="status-pill">
+        <div class="team-count">
+          <span class="dot blue"></span>
+          <span>블루 <span id="blue-count">0</span></span>
+        </div>
+        <div class="divider"></div>
+        <div class="phase-stack">
+          <span class="phase-badge" id="phase-label">배치</span>
+          <span class="speed-badge" id="speed-badge">▶</span>
+        </div>
+        <div class="divider"></div>
+        <div class="team-count">
+          <span class="dot red"></span>
+          <span>레드 <span id="red-count">0</span></span>
+        </div>
+      </div>
+      <div id="possess-badge" class="possess-badge hidden"></div>
+      <div id="result-banner" class="result-banner hidden"></div>
+    </div>
+
+    <div id="crosshair" class="crosshair hidden"></div>
+
+    <div id="pause-overlay" class="pause-overlay hidden">
+      <div class="pause-card">
+        <div class="pause-title">일시정지</div>
+        <div class="pause-actions">
+          <button id="resume-btn" class="primary" type="button">계속 보기</button>
+          <button id="return-prep-btn" type="button">배치로 복귀</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-bottom">
+      <div id="ex-indicator" class="ex-indicator hidden"></div>
+      <div id="possess-hp" class="possess-hp hidden">
+        <div id="possess-hp-fill" class="possess-hp-fill blue"></div>
+        <span id="possess-hp-text" class="possess-hp-text"></span>
+      </div>
+
+      <div id="prep-panel" class="panel">
+        <button id="team-blue-btn" class="team-blue" type="button">블루</button>
+        <button id="team-red-btn" class="team-red" type="button">레드</button>
+        <div class="divider"></div>
+        <div id="unit-buttons" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+        <div class="divider"></div>
+        <button id="clear-btn" type="button">전체 편성해제</button>
+        <button id="start-btn" class="primary" type="button">전투 시작</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

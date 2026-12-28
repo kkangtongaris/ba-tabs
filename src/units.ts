@@ -1,0 +1,293 @@
+import type { SpreadPattern, UnitDef, ProjectileShape, SubVolleyDef } from './types';
+import { WEAPON_PROFILES, type ImpactEffectKind } from './weaponProfiles';
+
+const SG = WEAPON_PROFILES.SG;
+const MG = WEAPON_PROFILES.MG;
+const AR = WEAPON_PROFILES.AR;
+
+export const UNIT_DEFS: readonly UnitDef[] = [
+  {
+    id: 'dummy',
+    label: '허수아비',
+    weaponType: 'SG',
+    visualKey: 'tank',
+    attackKind: SG.attackKind,
+    maxHp: 5000,
+    damage: 0,
+    range: 0,
+    preferredMinRangeRatio: SG.preferredMinRangeRatio,
+    speed: 0,
+    radius: 0.65,
+    hitHeight: 1.0,
+    attackCooldown: 99,
+    fireDelay: 0,
+    projectileSpeed: SG.projectileSpeed,
+    knockback: 0,
+    mass: 8, // 넉백 반응 보려면 1.5, 아예 안 밀리게 하려면 999
+    isDummy: true,
+  },
+  {
+    id: 'hoshino',
+    label: '호시노',
+    weaponType: 'SG',
+    visualKey: 'tank',
+    attackKind: SG.attackKind,
+    maxHp: 280,
+    damage: 5,
+    range: SG.defaultRange,
+    preferredMinRangeRatio: SG.preferredMinRangeRatio,
+    speed: 3.1,
+    radius: 0.72,
+    hitHeight: 1.0,
+    attackCooldown: 1.25,
+    fireDelay: 0.22,
+    projectileSpeed: SG.projectileSpeed,
+    knockback: 0.3,
+    mass: 3.0,
+    verticalSpread: 0.04,
+    spreadPattern: 'fan',
+    hiddenMeshes: ['Hoshino_Original_Shield_Weapon_1'],
+    exShowMeshes: ['Hoshino_Original_Shield_Weapon_1'],
+    modelPath: './models/Hoshino.glb',
+    modelHeight: 1.65,
+    modelYawOffset: 0,
+    anims: {
+      idle: 'Normal_Idle',
+      move: 'Move_Ing',
+      attack: 'Normal_Attack_Ing',
+      ex: 'Exs',
+      stun: 'Vital_Panic',
+    },
+    ex: {
+      kind: 'projectile',
+      cooldown: 20,
+      damage: 2.3,
+      projectileSpeed: 22,
+      splashRadius: 0,
+      knockback: 2.6,
+      range: 4.5,
+      projectileRadius: 0.16,
+      projectileLength: 0.65,
+      projectileColor: 0x38bdf8,
+      muzzleScale: 1.15,
+      muzzleColor: 0x7dd3fc,
+      pelletsPerShot: 5,
+      spreadAngle: 0.785,
+      verticalSpread: 0.03,
+      spreadPattern: 'fan',
+      dashDelay: 1.2,
+      dashDuration: 2.8,
+      dashSpeed: 1.6,
+      stunDuration: 1.6,
+      // --- timing-tool.html 복붙 구간 ---
+      animTimeScale: 1,
+      fireDelay: 1.735,
+      burstCount: 5,
+      burstInterval: 0.888,
+      burstIntervals: [0.974, 0.508, 0.612, 1.459],
+      // 원본 클립(1x): 1.735, 2.710, 3.217, 3.829, 5.288
+    },
+  },
+  {
+    id: 'hina',
+    label: '히나',
+    weaponType: 'MG',
+    visualKey: 'ranged',
+    attackKind: MG.attackKind,
+    maxHp: 115,
+    damage: 3.2,
+    range: MG.defaultRange,
+    preferredMinRangeRatio: MG.preferredMinRangeRatio,
+    speed: 4.1,
+    radius: 0.52,
+    hitHeight: 0.95,
+    attackCooldown: 0.95,
+    fireDelay: 0.14,
+    projectileSpeed: MG.projectileSpeed,
+    knockback: 0.05,
+    mass: 1.0,
+    burstCount: 7,
+    burstInterval: 0.085,
+    verticalSpread: 0.02,
+    modelPath: './models/Hina.glb',
+    modelHeight: 1.55,
+    modelYawOffset: 0,
+    anims: {
+      idle: 'Normal_Idle',
+      move: 'Move_Ing',
+      attack: 'Normal_Attack_Ing',
+      ex: 'Exs',
+      stun: 'Vital_Panic',
+    },
+    ex: {
+      kind: 'projectile',
+      cooldown: 10,
+      damage: 1.5, // 총량 유지 (140발 × 1.5 = 210)
+      projectileSpeed: 30,
+      splashRadius: 0,
+      knockback: 0.65, // 한 번 발사당 2.6 유지 (4발 × 0.65)
+      range: 16,
+      projectileRadius: 0.14,
+      projectileLength: 1.0,
+      projectileColor: 0xd946ef,
+      muzzleScale: 1.25,
+      muzzleColor: 0xe879f9,
+      pelletsPerShot: 4, // 2 → 4 (총 70발 → 140발)
+      spreadAngle: Math.PI / 6, // 30도 (-15° ~ +15° 랜덤)
+      verticalSpread: 0.03,
+      spreadPattern: 'random',
+      // --- timing-tool.html 복붙 구간 ---
+      animTimeScale: 1,
+      fireDelay: 1.3,
+      burstCount: 35,
+      burstInterval: 0.1, // 1.3 + 34 * 0.1 = 4.7초
+    },
+  },
+  {
+    id: 'shiroko_terror',
+    label: '시로코*테러',
+    weaponType: 'AR',
+    visualKey: 'bomber',
+    attackKind: AR.attackKind,
+    maxHp: 85,
+    damage: 7,
+    range: AR.defaultRange,
+    preferredMinRangeRatio: AR.preferredMinRangeRatio,
+    speed: 3.4,
+    radius: 0.58,
+    hitHeight: 0.9,
+    attackCooldown: 0.72,
+    fireDelay: 0.14,
+    projectileSpeed: AR.projectileSpeed,
+    knockback: 0.05,
+    mass: 1.2,
+    burstCount: 3,
+    burstInterval: 0.09,
+    modelPath: './models/ShirokoTerror.glb',
+    modelHeight: 1.65,
+    modelYawOffset: 0,
+    anims: {
+      idle: 'Normal01_Idle',
+      move: 'Normal01_Move_Ing',
+      attack: 'Normal01_Attack_Ing',
+      ex: ['Exs04', 'Public02'],
+      stun: 'Normal01_Vital_Panic',
+    },
+    ex: {
+      kind: 'arc_aoe',
+      cooldown: 30,
+      damage: 95,
+      projectileSpeed: 23,
+      splashRadius: 4.8,
+      knockback: 30.0,
+      range: 16,
+      projectileRadius: 0.46,
+      projectileColor: 0x6366f1,
+      impactEffect: 'explosion',
+      triggersAltForm: true,
+      // --- timing-tool.html 복붙 구간 ---
+      animTimeScale: 1,
+      fireDelay: 1.565,
+      burstCount: 1,
+    },
+    altForm: {
+      formDuration: 40,
+      anims: {
+        idle: 'Normal02_Idle',
+        move: 'Normal02_Move_Ing',
+        attack: 'Normal02_Attack_Ing',
+        ex: ['Exs04', 'Public02'],
+        stun: 'Normal02_Vital_Panic',
+      },
+      attackCooldown: 0.9,  // 1.05 → 0.9 (코드상 하한 0.87s)
+      damage: 3.5,          // 6발 × 3.5 = 21 (기존 3발 × 7 유지)
+      knockback: 0.05,      // 6발 × 0.05 = 0.3 (기존 3발 × 0.1 유지)
+      burstCount: 6,        // 0.14s ~ 0.74s 동안 드론과 나란히 발사
+      burstInterval: 0.12,  // AR 쉬는 구간 0.87s → 0.30s
+      subVolleys: [
+        {
+          startDelay: 0.08, // AR 첫 발 직후 드론 미사일 발사 시작
+          burstCount: 9,    // AR 6발 + 미사일 9발 = 총 15타
+          burstInterval: 0.075,
+          damage: 2,        // 6×3.5(21) + 9×2(18) = 39
+          knockback: 0.05,
+          spreadAngle: 0.16,
+          verticalSpread: 0.06,
+          spreadPattern: 'random',
+          projectileRadius: 0.09,
+          projectileLength: 2.2, // 더 길게 원하면 2.6~3.0
+          projectileColor: 0x22d3ee,
+          projectileShape: 'missile',
+          muzzleScale: 0.55,
+          muzzleColor: 0x67e8f9,
+          impactEffect: 'beam',
+          spawnOffsets: [
+            { right: -1.2, up: 0.5, forward: 0.1 }, // 우상단 GLB 드론 위치
+          ],
+        },
+      ],
+    },
+  },
+];
+
+export interface ActiveUnitStats {
+  damage: number;
+  attackCooldown: number;
+  range: number;
+  splashRadius: number;
+  knockback: number;
+  projectileSpeed: number;
+  projectileRadius: number;
+  projectileLength: number;
+  projectileColor: number;
+  muzzleScale: number;
+  muzzleColor: number;
+  pelletsPerShot: number;
+  spreadAngle: number;
+  verticalSpread: number;
+  spreadPattern: SpreadPattern;
+  burstCount: number;
+  burstInterval: number;
+  burstIntervals?: number[];
+  impactEffect: ImpactEffectKind;
+  speed: number;
+  projectileShape: ProjectileShape;
+  subVolleys: SubVolleyDef[];
+}
+
+export function getActiveUnitStats(def: UnitDef, isAltForm: boolean): ActiveUnitStats {
+  const profile = WEAPON_PROFILES[def.weaponType];
+  const alt = isAltForm ? def.altForm : undefined;
+  return {
+    damage: alt?.damage ?? def.damage,
+    attackCooldown: alt?.attackCooldown ?? def.attackCooldown,
+    range: alt?.range ?? def.range,
+    splashRadius: alt?.splashRadius ?? def.splashRadius ?? profile.splashRadius,
+    knockback: alt?.knockback ?? def.knockback,
+    projectileSpeed: alt?.projectileSpeed ?? def.projectileSpeed,
+    projectileRadius: alt?.projectileRadius ?? def.projectileRadius ?? profile.projectileRadius,
+    projectileLength: alt?.projectileLength ?? def.projectileLength ?? profile.projectileLength,
+    projectileColor: alt?.projectileColor ?? def.projectileColor ?? profile.projectileColor,
+    muzzleScale: alt?.muzzleScale ?? def.muzzleScale ?? profile.muzzleScale,
+    muzzleColor: alt?.muzzleColor ?? def.muzzleColor ?? profile.muzzleColor,
+    pelletsPerShot: alt?.pelletsPerShot ?? def.pelletsPerShot ?? profile.pelletsPerShot,
+    spreadAngle: alt?.spreadAngle ?? def.spreadAngle ?? profile.spreadAngle,
+    verticalSpread: alt?.verticalSpread ?? def.verticalSpread ?? 0,
+    spreadPattern: alt?.spreadPattern ?? def.spreadPattern ?? 'random',
+    impactEffect: alt?.impactEffect ?? def.impactEffect ?? profile.impactEffect,
+    speed: alt?.speed ?? def.speed,
+    burstCount: alt?.burstCount ?? def.burstCount ?? 1,
+    burstInterval: alt?.burstInterval ?? def.burstInterval ?? 0.08,
+    burstIntervals: alt?.burstIntervals ?? def.burstIntervals,
+    projectileShape: alt?.projectileShape ?? def.projectileShape ?? 'default',
+    subVolleys: alt?.subVolleys ?? def.subVolleys ?? [],
+  };
+}
+
+const UNIT_DEF_MAP = new Map<string, UnitDef>(
+  UNIT_DEFS.map((def) => [def.id, def]),
+);
+
+export function getUnitDef(id: string): UnitDef | undefined {
+  return UNIT_DEF_MAP.get(id);
+}
