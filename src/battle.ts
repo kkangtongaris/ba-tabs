@@ -6,6 +6,7 @@ import type {
   BattleResult,
   BattleSnapshot,
   CommandProvider,
+  ExShieldDef,
   GamePhase,
   PendingFire,
   PlacementEntry,
@@ -863,6 +864,7 @@ export class BattleSimulator {
       attackCooldown: 0,
       exCooldown: 0,
       isCastingEx: false,
+      exElapsed: 0,
       isAltForm: false,
       altFormTimer: 0,
       stunTimer: 0,
@@ -1023,6 +1025,11 @@ export class BattleSimulator {
       if (!unit.alive) continue;
       if (unit.exCooldown > 0) {
         unit.exCooldown = Math.max(0, unit.exCooldown - dt);
+      }
+      if (unit.isCastingEx) {
+        unit.exElapsed += dt;
+      } else {
+        unit.exElapsed = 0;
       }
       if (unit.stunTimer > 0) {
         unit.stunTimer = Math.max(0, unit.stunTimer - dt);
@@ -1234,6 +1241,7 @@ export class BattleSimulator {
 
       unit.exCooldown = ex.cooldown;
       unit.isCastingEx = true;
+      unit.exElapsed = 0;
       this.removeBurstsForUnit(unit.id);
 
       // Start optional dash movement after dashDelay along the locked horizontal aim direction.
@@ -1928,6 +1936,9 @@ export class BattleSimulator {
           if (horizSq <= hitR * hitR && Math.abs(p.y - target.def.hitHeight) <= target.def.hitHeight + 0.5) {
             if (p.splashRadius > 0) {
               this.detonateSplash(p);
+              remove = true;
+            } else if (this.tryReflectProjectile(target, p)) {
+              // 도탄 성공: 탄환 유지(remove = false), 같은 프레임에 다른 유닛에 바로 맞는 것만 방지
             } else {
               const speed = Math.hypot(p.vx, p.vz) || 1;
               this.applyDamage(target, p.damage, p.vx / speed, p.vz / speed, p.knockback);
@@ -1952,8 +1963,8 @@ export class BattleSimulator {
                 p.explosionColor,
                 impactSize,
               );
+              remove = true;
             }
-            remove = true;
             break;
           }
         }
@@ -1974,6 +1985,91 @@ export class BattleSimulator {
         this.projectiles.splice(i, 1);
       }
     }
+  }
+
+  private getActiveShield(unit: RuntimeUnit): ExShieldDef | undefined {
+    if (!unit.isCastingEx || unit.stunTimer > 0) return undefined;
+    const shield = unit.def.ex?.shield;
+    if (!shield) return undefined;
+
+    const animScale = Math.max(unit.def.ex?.animTimeScale ?? 1, 0.1);
+    const start = Math.max(0, (shield.activeStart ?? 0) / animScale);
+    if (unit.exElapsed < start) return undefined;
+
+    if (shield.activeEnd !== undefined && unit.exElapsed > shield.activeEnd / animScale) {
+      return undefined;
+    }
+
+    return shield;
+  }
+
+  private tryReflectProjectile(target: RuntimeUnit, p: RuntimeProjectile): boolean {
+    const shield = this.getActiveShield(target);
+    if (!shield || p.ricocheted || p.kind !== 'projectile' || p.splashRadius > 0) {
+      return false;
+    }
+
+    const origVx = p.vx;
+    const origVz = p.vz;
+    const origHorizSpeed = Math.hypot(origVx, origVz);
+    if (origHorizSpeed < 1e-4) return false;
+
+    // 정면 판정: 유닛 정면 벡터(sin(yaw), cos(yaw))와 탄환 진행 방향의 내적
+    const fwdX = Math.sin(target.yaw);
+    const fwdZ = Math.cos(target.yaw);
+    const dot = (fwdX * origVx + fwdZ * origVz) / origHorizSpeed;
+    const frontCos = shield.frontCos ?? 0.26;
+    if (dot > -frontCos) return false;
+
+    // 전방 부채꼴 랜덤 반사 방향 계산 (살짝 위로 띄워 바닥에 바로 박히지 않게 조정)
+    const spread = shield.spreadAngle ?? Math.PI / 2;
+    const bounceYaw = target.yaw + (Math.random() - 0.5) * spread;
+    let dirX = Math.sin(bounceYaw);
+    let dirZ = Math.cos(bounceYaw);
+    let dirY = (Math.random() - 0.5) * (shield.verticalSpread ?? 0.16) + 0.04;
+    const norm = Math.hypot(dirX, dirY, dirZ) || 1;
+    dirX /= norm;
+    dirY /= norm;
+    dirZ /= norm;
+
+    const totalSpeed = Math.hypot(p.vx, p.vy, p.vz) || origHorizSpeed;
+    const blockedDmg = p.damage * (shield.blockedDamageMultiplier ?? 0);
+    const blockedKb = p.knockback * (shield.blockedKnockbackMultiplier ?? 0.25);
+
+    // 반사 탄 상태 갱신 (팀 전환 + 재반사 방지 + 스턴 제거 + 수명 재설정)
+    p.team = target.team;
+    p.ricocheted = true;
+    p.damage *= shield.reflectDamageMultiplier ?? 0.3;
+    p.knockback *= shield.reflectKnockbackMultiplier ?? 0.4;
+    p.stunDuration = 0;
+    p.vx = dirX * totalSpeed;
+    p.vy = dirY * totalSpeed;
+    p.vz = dirZ * totalSpeed;
+
+    const pushDist = target.def.radius + p.hitRadius + 0.1;
+    p.x = target.x + dirX * pushDist;
+    p.z = target.z + dirZ * pushDist;
+    p.age = 0;
+    p.maxAge = Math.max(0.25, (shield.reflectRange ?? 10) / totalSpeed);
+    p.mesh.position.set(p.x, p.y, p.z);
+    p.mesh.lookAt(p.x + p.vx, p.y + p.vy, p.z + p.vz);
+
+    // 도탄 방향 스파크 플래시
+    this.effects.spawnMuzzleFlash(p.x, p.y, p.z, dirX, dirY, dirZ, 0x7dd3fc, 0.5);
+
+    // 방패 막을 때의 피해/밀림 (원래 탄 진행 방향으로 살짝만 밀림)
+    if (blockedDmg > 0 || blockedKb > 0) {
+      this.applyDamage(
+        target,
+        blockedDmg,
+        origVx / origHorizSpeed,
+        origVz / origHorizSpeed,
+        blockedKb,
+      );
+    } else {
+      triggerHitShake(target.visual, 0.03);
+    }
+    return true;
   }
 
   private detonateSplash(p: RuntimeProjectile): void {
@@ -2009,12 +2105,15 @@ export class BattleSimulator {
       const knockbackScale = 0.45 + 0.55 * proximity;
       const dirX = dist > 1e-4 ? dx / dist : Math.cos(Math.random() * Math.PI * 2);
       const dirZ = dist > 1e-4 ? dz / dist : Math.sin(Math.random() * Math.PI * 2);
+      const activeShield = this.getActiveShield(target);
+      const splashDmgMult = activeShield ? (activeShield.splashDamageMultiplier ?? 0.5) : 1;
+      const splashKbMult = activeShield ? (activeShield.splashKnockbackMultiplier ?? 0.5) : 1;
       this.applyDamage(
         target,
-        p.damage * damageScale,
+        p.damage * damageScale * splashDmgMult,
         dirX,
         dirZ,
-        p.knockback * knockbackScale,
+        p.knockback * knockbackScale * splashKbMult,
       );
       if (p.stunDuration > 0) {
         this.applyStun(target, p.stunDuration);
@@ -2031,6 +2130,7 @@ export class BattleSimulator {
     target.dashTimer = 0;
     target.dashSpeed = 0;
     target.isCastingEx = false;
+    target.exElapsed = 0;
     cancelExVisual(target.visual);
     if (target.id === this.possessedUnitId) {
       this.pendingExCast = false;
@@ -2077,6 +2177,7 @@ export class BattleSimulator {
       target.dashTimer = 0;
       target.dashSpeed = 0;
       target.isCastingEx = false;
+      target.exElapsed = 0;
       target.pendingFire = null;
       this.removeBurstsForUnit(target.id);
       cancelExVisual(target.visual);

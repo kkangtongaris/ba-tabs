@@ -58,6 +58,33 @@ export interface UnitAnims {
   stun?: string;
 }
 
+export interface ExShieldDef {
+  /** 방패 효과 시작 시점(EX 발동 후 초, 기본 0) */
+  activeStart?: number;
+  /** 방패 효과 종료 시점(EX 발동 후 초, 생략 시 EX 종료까지 유지) */
+  activeEnd?: number;
+  /** 정면 판정 반각 cos 값 (기본 0.26 ≈ 정면 ±75°, 총 150°) */
+  frontCos?: number;
+  /** 도탄 시 전방 랜덤 퍼짐 각도(라디안, 기본 Math.PI / 2 = ±45°) */
+  spreadAngle?: number;
+  /** 도탄 시 수직 랜덤 퍼짐 (기본 0.16) */
+  verticalSpread?: number;
+  /** 반사된 탄의 피해 배율 (기본 0.3 = 30%) */
+  reflectDamageMultiplier?: number;
+  /** 반사된 탄의 넉백 배율 (기본 0.4 = 40%) */
+  reflectKnockbackMultiplier?: number;
+  /** 반사된 탄의 최대 비행 거리 (기본 10) */
+  reflectRange?: number;
+  /** 직사탄을 방패로 막았을 때 본인이 받는 피해 배율 (기본 0 = 완전 방어) */
+  blockedDamageMultiplier?: number;
+  /** 직사탄을 방패로 막았을 때 본인이 받는 넉백 배율 (기본 0.25) */
+  blockedKnockbackMultiplier?: number;
+  /** 방패 중 범위 폭발(arc_aoe 등) 피해 배율 (기본 0.5 = 50% 경감) */
+  splashDamageMultiplier?: number;
+  /** 방패 중 범위 폭발 넉백 배율 (기본 0.5 = 50% 경감) */
+  splashKnockbackMultiplier?: number;
+}
+
 export interface ExSkillDef {
   kind: 'projectile' | 'arc_aoe';
   cooldown: number;
@@ -91,6 +118,8 @@ export interface ExSkillDef {
   stunDuration?: number;
   // 0-based index into the EX clip sequence where fireDelay starts (defaults to last clip).
   fireOnExStep?: number;
+  // Optional frontal shield deflection & splash mitigation while casting EX.
+  shield?: ExShieldDef;
 }
 
 export interface UnitAltFormDef {
@@ -126,7 +155,6 @@ export interface UnitDef {
   id: string;
   label: string;
   weaponType: WeaponType;
-  visualKey?: string;
   attackKind: AttackKind;
   maxHp: number;
   damage: number;
@@ -275,6 +303,7 @@ export interface RuntimeUnit {
   attackCooldown: number;
   exCooldown: number;
   isCastingEx: boolean;
+  exElapsed: number;
   isAltForm: boolean;
   altFormTimer: number;
   stunTimer: number;
@@ -312,6 +341,7 @@ export interface RuntimeProjectile {
   age: number;
   maxAge: number;
   mesh: THREE.Object3D;
+  ricocheted?: boolean;
 }
 
 export interface ActiveBurst {

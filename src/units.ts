@@ -10,9 +10,8 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     id: 'dummy',
     label: '허수아비',
     weaponType: 'SG',
-    visualKey: 'tank',
     attackKind: SG.attackKind,
-    maxHp: 5000,
+    maxHp: 500000,
     damage: 0,
     range: 0,
     preferredMinRangeRatio: SG.preferredMinRangeRatio,
@@ -30,13 +29,12 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     id: 'hoshino',
     label: '호시노',
     weaponType: 'SG',
-    visualKey: 'tank',
     attackKind: SG.attackKind,
-    maxHp: 280,
-    damage: 5,
+    maxHp: 100000,
+    damage: 2000,
     range: SG.defaultRange,
     preferredMinRangeRatio: SG.preferredMinRangeRatio,
-    speed: 3.1,
+    speed: 8,
     radius: 0.72,
     hitHeight: 1.0,
     attackCooldown: 1.25,
@@ -61,11 +59,11 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     ex: {
       kind: 'projectile',
       cooldown: 20,
-      damage: 2.3,
+      damage: 2000,
       projectileSpeed: 22,
       splashRadius: 0,
       knockback: 2.6,
-      range: 4.5,
+      range: SG.defaultRange + 0.5,
       projectileRadius: 0.16,
       projectileLength: 0.65,
       projectileColor: 0x38bdf8,
@@ -86,19 +84,32 @@ export const UNIT_DEFS: readonly UnitDef[] = [
       burstInterval: 0.888,
       burstIntervals: [0.974, 0.508, 0.612, 1.459],
       // 원본 클립(1x): 1.735, 2.710, 3.217, 3.829, 5.288
+      shield: {
+        activeStart: 0.2,                // EX 발동 0.2초부터 적용
+        activeEnd: 6.5,                  // EX 발동 6.5초까지 적용
+        frontCos: 0.26,                  // 정면 ±75°
+        spreadAngle: Math.PI / 2,        // 전방 ±45° 랜덤 도탄
+        verticalSpread: 0.16,
+        reflectDamageMultiplier: 0.3,    // 반사 피해 30%
+        reflectKnockbackMultiplier: 0.4, // 반사 넉백 40%
+        reflectRange: 10,                // 반사 탄 비행 거리
+        blockedDamageMultiplier: 0,      // 직사탄 정면 완전 방어 (살짝 깎고 싶으면 0.2)
+        blockedKnockbackMultiplier: 0.25,
+        splashDamageMultiplier: 0.5,     // 곡사 폭발 피해 50% 경감
+        splashKnockbackMultiplier: 0.5,
+      },
     },
   },
   {
     id: 'hina',
     label: '히나',
     weaponType: 'MG',
-    visualKey: 'ranged',
     attackKind: MG.attackKind,
-    maxHp: 115,
-    damage: 3.2,
+    maxHp: 100000,
+    damage: 1000,
     range: MG.defaultRange,
     preferredMinRangeRatio: MG.preferredMinRangeRatio,
-    speed: 4.1,
+    speed: 10,
     radius: 0.52,
     hitHeight: 0.95,
     attackCooldown: 0.95,
@@ -122,7 +133,7 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     ex: {
       kind: 'projectile',
       cooldown: 10,
-      damage: 1.5, // 총량 유지 (140발 × 1.5 = 210)
+      damage: 500, // 총량 유지 (140발 × 1.5 = 210)
       projectileSpeed: 30,
       splashRadius: 0,
       knockback: 0.65, // 한 번 발사당 2.6 유지 (4발 × 0.65)
@@ -147,13 +158,12 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     id: 'shiroko_terror',
     label: '시로코*테러',
     weaponType: 'AR',
-    visualKey: 'bomber',
     attackKind: AR.attackKind,
-    maxHp: 85,
-    damage: 7,
+    maxHp: 100000,
+    damage: 1000,
     range: AR.defaultRange,
     preferredMinRangeRatio: AR.preferredMinRangeRatio,
-    speed: 3.4,
+    speed: 12,
     radius: 0.58,
     hitHeight: 0.9,
     attackCooldown: 0.72,
@@ -176,7 +186,7 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     ex: {
       kind: 'arc_aoe',
       cooldown: 30,
-      damage: 95,
+      damage: 50000,
       projectileSpeed: 23,
       splashRadius: 4.8,
       knockback: 30.0,
@@ -199,17 +209,13 @@ export const UNIT_DEFS: readonly UnitDef[] = [
         ex: ['Exs04', 'Public02'],
         stun: 'Normal02_Vital_Panic',
       },
-      attackCooldown: 0.9,  // 1.05 → 0.9 (코드상 하한 0.87s)
-      damage: 3.5,          // 6발 × 3.5 = 21 (기존 3발 × 7 유지)
-      knockback: 0.05,      // 6발 × 0.05 = 0.3 (기존 3발 × 0.1 유지)
-      burstCount: 6,        // 0.14s ~ 0.74s 동안 드론과 나란히 발사
-      burstInterval: 0.12,  // AR 쉬는 구간 0.87s → 0.30s
+      attackCooldown: 1.05,
       subVolleys: [
         {
           startDelay: 0.08, // AR 첫 발 직후 드론 미사일 발사 시작
-          burstCount: 9,    // AR 6발 + 미사일 9발 = 총 15타
+          burstCount: 9,    // AR 3발 + 미사일 9발 = 총 12타
           burstInterval: 0.075,
-          damage: 2,        // 6×3.5(21) + 9×2(18) = 39
+          damage: 2000,        // 3×7(21) + 9×2(18) = 39
           knockback: 0.05,
           spreadAngle: 0.16,
           verticalSpread: 0.06,

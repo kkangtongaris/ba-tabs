@@ -454,146 +454,8 @@ function buildNormalizedModel(
   return { container, anim, managedMeshes };
 }
 
-type VisualBuilder = (
-  palette: TeamPalette,
-  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
-) => THREE.Group;
-
 function makeStdMat(color: number, roughness = 0.55, metalness = 0.12): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness });
-}
-
-function buildTankVisual(
-  palette: TeamPalette,
-  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
-): THREE.Group {
-  const group = new THREE.Group();
-
-  const torso = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(1.12, 1.24, 0.88), makeStdMat(palette.main, 0.5, 0.2)),
-  );
-  torso.position.set(0, 0.78, 0);
-  group.add(torso);
-
-  const base = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.34, 0.72), makeStdMat(palette.dark, 0.65, 0.25)),
-  );
-  base.position.set(0, 0.17, 0);
-  group.add(base);
-
-  const head = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.42, 0.62), makeStdMat(palette.dark, 0.45, 0.25)),
-  );
-  head.position.set(0, 1.56, 0);
-  group.add(head);
-
-  const visor = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 0.12), makeStdMat(palette.accent, 0.25, 0.35)),
-  );
-  visor.position.set(0, 1.58, 0.32);
-  group.add(visor);
-
-  const shield = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(1.06, 1.18, 0.16), makeStdMat(0x334155, 0.38, 0.5)),
-  );
-  shield.position.set(0.18, 0.82, 0.62);
-  group.add(shield);
-
-  const shieldStripe = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.22, 0.06), makeStdMat(palette.accent, 0.3, 0.3)),
-  );
-  shieldStripe.position.set(0.18, 1.05, 0.71);
-  group.add(shieldStripe);
-
-  return group;
-}
-
-function buildRangedVisual(
-  palette: TeamPalette,
-  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
-): THREE.Group {
-  const group = new THREE.Group();
-
-  const body = registerMesh(
-    new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 0.68, 6, 12), makeStdMat(palette.main, 0.5, 0.1)),
-  );
-  body.position.set(0, 0.72, 0);
-  group.add(body);
-
-  const helmet = registerMesh(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, 0.22, 12), makeStdMat(palette.dark, 0.45, 0.2)),
-  );
-  helmet.position.set(0, 1.38, 0);
-  group.add(helmet);
-
-  const visor = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.16), makeStdMat(palette.accent, 0.25, 0.3)),
-  );
-  visor.position.set(0, 1.24, 0.28);
-  group.add(visor);
-
-  const stock = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, 0.62), makeStdMat(0x1f2937, 0.5, 0.45)),
-  );
-  stock.position.set(0.34, 0.88, 0.32);
-  group.add(stock);
-
-  const barrel = registerMesh(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.92, 8), makeStdMat(0x475569, 0.35, 0.65)),
-  );
-  barrel.rotation.x = Math.PI / 2;
-  barrel.position.set(0.34, 0.91, 0.86);
-  group.add(barrel);
-
-  return group;
-}
-
-function buildBomberVisual(
-  palette: TeamPalette,
-  registerMesh: (mesh: THREE.Mesh) => THREE.Mesh,
-): THREE.Group {
-  const group = new THREE.Group();
-
-  const body = registerMesh(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.5, 0.82, 14), makeStdMat(palette.main, 0.55, 0.15)),
-  );
-  body.position.set(0, 0.52, 0);
-  group.add(body);
-
-  const cap = registerMesh(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 0.3, 12), makeStdMat(palette.dark, 0.45, 0.2)),
-  );
-  cap.position.set(0, 1.06, 0);
-  group.add(cap);
-
-  const visor = registerMesh(
-    new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.14, 0.16), makeStdMat(0xfde68a, 0.25, 0.3)),
-  );
-  visor.position.set(0, 1.02, 0.32);
-  group.add(visor);
-
-  const pack = registerMesh(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.32, 14), makeStdMat(0x334155, 0.5, 0.35)),
-  );
-  pack.rotation.x = Math.PI / 2;
-  pack.position.set(0, 0.72, -0.44);
-  group.add(pack);
-
-  const packAccent = registerMesh(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.36, 10), makeStdMat(0xf97316, 0.4, 0.25)),
-  );
-  packAccent.rotation.x = Math.PI / 2;
-  packAccent.position.set(0, 0.72, -0.44);
-  group.add(packAccent);
-
-  const mortar = registerMesh(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.76, 10), makeStdMat(0x1f2937, 0.4, 0.55)),
-  );
-  mortar.rotation.x = Math.PI / 4;
-  mortar.position.set(0, 1.24, 0.18);
-  group.add(mortar);
-
-  return group;
 }
 
 function buildDefaultVisual(
@@ -615,13 +477,6 @@ function buildDefaultVisual(
 
   return group;
 }
-
-// Visual swap boundary: primitive fallbacks keyed by `visualKey`.
-const VISUAL_BUILDERS: Record<string, VisualBuilder> = {
-  tank: buildTankVisual,
-  ranged: buildRangedVisual,
-  bomber: buildBomberVisual,
-};
 
 export function createArenaVisuals(width: number, depth: number): {
   group: THREE.Group;
@@ -748,9 +603,7 @@ export function createUnitVisual(def: UnitDef, team: Team, unitId: number): Unit
   };
 
   // Start with primitive fallback immediately; swap in GLB asynchronously when configured.
-  const builder =
-  (def.visualKey ? VISUAL_BUILDERS[def.visualKey] : undefined) ?? buildDefaultVisual;
-  const fallbackModel = builder(palette, registerMesh);
+  const fallbackModel = buildDefaultVisual(palette, registerMesh);
   const modelOffset = new THREE.Group();
   modelOffset.add(fallbackModel);
 
