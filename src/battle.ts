@@ -40,6 +40,8 @@ import {
 } from './visuals';
 import { WEAPON_PROFILES } from './weaponProfiles';
 
+export type PrepTouchMode = 'place' | 'remove';
+
 const ARENA_WIDTH = 60;
 const ARENA_DEPTH = 36;
 const HALF_W = ARENA_WIDTH / 2;
@@ -58,7 +60,10 @@ const MIN_CAMERA_Y = 0.5;
 const MAX_CAMERA_Y = 65;
 const WHEEL_ZOOM_SPEED = 0.02;
 const WHEEL_DELTA_CLAMP = 180;
+const PINCH_ZOOM_SPEED = 0.09;
 const MOUSE_SENSITIVITY = 0.0022;
+const TOUCH_LOOK_SENSITIVITY = 0.005;
+const PREP_TOUCH_DRAG_THRESHOLD = 8;
 const PREP_MOVE_SPEED = 14;
 const FLY_MOVE_SPEED = 15;
 const VERTICAL_MOVE_SPEED = 11;
@@ -70,6 +75,13 @@ interface KnockbackVel {
   x: number;
   y: number;
   z: number;
+}
+
+interface PendingPrepTouch {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  dragged: boolean;
 }
 
 function isEditableTarget(el: EventTarget | null): boolean {
@@ -114,6 +126,16 @@ export class BattleSimulator {
   private wasLockedThisRun = false;
   private possessedUnitId: number | null = null;
   private mouseDownLeft = false;
+  private touchAttackActive = false;
+  private virtualMoveX = 0;
+  private virtualMoveY = 0;
+  private prepTouchMode: PrepTouchMode = 'place';
+  private readonly touchPointers = new Map<number, { x: number; y: number }>();
+  private touchPinching = false;
+  private lastPinchDist: number | null = null;
+  private pendingPrepTouch: PendingPrepTouch | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+
   private pendingExCast = false;
   private lastHudKey = '';
   private selectedTeam: Team = 'blue';
@@ -174,6 +196,12 @@ export class BattleSimulator {
     this.effects = new EffectsManager(this.scene);
 
     this.bindEvents();
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.handleResize();
+      });
+      this.resizeObserver.observe(this.container);
+    }
     this.emitState();
 
     this.lastTime = performance.now();
@@ -197,6 +225,76 @@ export class BattleSimulator {
   public setSelectedUnitId(unitId: string): void {
     if (!getUnitDef(unitId)) return;
     this.selectedUnitId = unitId;
+    this.emitState();
+  }
+
+  public setPrepTouchMode(mode: PrepTouchMode): void {
+    if (this.prepTouchMode === mode) return;
+    this.prepTouchMode = mode;
+    this.emitState();
+  }
+
+  public getPrepTouchMode(): PrepTouchMode {
+    return this.prepTouchMode;
+  }
+
+  public setVirtualMove(x: number, y: number): void {
+    this.virtualMoveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.virtualMoveY = THREE.MathUtils.clamp(y, -1, 1);
+  }
+
+  public setTouchAttack(active: boolean): void {
+    this.touchAttackActive = active;
+  }
+
+  public rotateCameraByDelta(dx: number, dy: number): void {
+    if (!this.cameraControlEnabled) return;
+    if (this.phase !== 'BATTLE' && this.phase !== 'RESULT') return;
+    if (this.paused) return;
+
+    const maxPitch = this.possessedUnitId !== null ? POSSESS_MAX_PITCH : MAX_PITCH;
+    this.yaw -= dx * TOUCH_LOOK_SENSITIVITY;
+    this.pitch = THREE.MathUtils.clamp(
+      this.pitch - dy * TOUCH_LOOK_SENSITIVITY,
+      -maxPitch,
+      maxPitch,
+    );
+    this.applyCameraRotation();
+  }
+
+  public zoomCameraByPinch(deltaDist: number): void {
+    if (!this.cameraControlEnabled) return;
+    if (this.phase === 'BATTLE' && this.possessedUnitId !== null) return;
+    if (this.phase !== 'PREP' && this.paused) return;
+
+    this.dollyCamera(deltaDist * PINCH_ZOOM_SPEED);
+  }
+
+  public triggerPossessFromCenter(): void {
+    if (this.phase !== 'BATTLE' || this.paused) return;
+    if (this.possessedUnitId !== null) return;
+    const candidate = this.pickUnitInViewCone();
+    if (!candidate) return;
+    this.enterPossession(candidate);
+  }
+
+  public exitPossession(): void {
+    if (this.possessedUnitId === null) return;
+    this.releasePossession(true);
+  }
+
+  public triggerExCast(): void {
+    if (this.phase !== 'BATTLE' || this.paused) return;
+    if (this.possessedUnitId === null) return;
+    this.pendingExCast = true;
+  }
+
+  public pauseBattle(): void {
+    if (this.phase !== 'BATTLE' && this.phase !== 'RESULT') return;
+    this.clearTransientInputs();
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
+    this.paused = true;
     this.emitState();
   }
 
@@ -234,12 +332,19 @@ export class BattleSimulator {
     this.clearTransientInputs();
     this.emitState();
 
-    this.requestPointerLockSafe();
+    if (!this.isCoarsePointer()) {
+      this.requestPointerLockSafe();
+    }
     return true;
   }
 
   public resumeSpectating(): void {
     if (this.phase !== 'BATTLE' && this.phase !== 'RESULT') return;
+    if (this.isCoarsePointer()) {
+      this.paused = false;
+      this.emitState();
+      return;
+    }
     this.requestPointerLockSafe();
   }
 
@@ -249,6 +354,8 @@ export class BattleSimulator {
     }
     this.releasePossession(false);
     this.clearTransientInputs();
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
     this.paused = false;
     this.wasLockedThisRun = false;
 
@@ -303,6 +410,8 @@ export class BattleSimulator {
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
@@ -318,6 +427,8 @@ export class BattleSimulator {
     dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('pointerdown', this.handlePointerDown);
     dom.removeEventListener('pointermove', this.handlePointerMove);
+    dom.removeEventListener('pointerup', this.handleCanvasPointerEnd);
+    dom.removeEventListener('pointercancel', this.handleCanvasPointerEnd);
     dom.removeEventListener('pointerleave', this.handlePointerLeave);
     dom.removeEventListener('wheel', this.handleWheel);
 
@@ -325,6 +436,10 @@ export class BattleSimulator {
     this.effects.dispose();
     this.renderer.dispose();
     dom.remove();
+  }
+
+  private isCoarsePointer(): boolean {
+    return window.matchMedia('(pointer: coarse)').matches;
   }
 
   private requestPointerLockSafe(): void {
@@ -347,6 +462,22 @@ export class BattleSimulator {
 
   private applyCameraRotation(): void {
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+  }
+
+  private dollyCamera(distance: number): void {
+    if (distance === 0) return;
+    this.camera.getWorldDirection(this.forwardVec).normalize();
+
+    if (Math.abs(this.forwardVec.y) > 1e-5) {
+      const nextY = this.camera.position.y + this.forwardVec.y * distance;
+      if (nextY < MIN_CAMERA_Y) {
+        distance = (MIN_CAMERA_Y - this.camera.position.y) / this.forwardVec.y;
+      } else if (nextY > MAX_CAMERA_Y) {
+        distance = (MAX_CAMERA_Y - this.camera.position.y) / this.forwardVec.y;
+      }
+    }
+
+    this.camera.position.addScaledVector(this.forwardVec, distance);
   }
 
   private setupLights(): void {
@@ -387,6 +518,8 @@ export class BattleSimulator {
     dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('pointermove', this.handlePointerMove);
+    dom.addEventListener('pointerup', this.handleCanvasPointerEnd);
+    dom.addEventListener('pointercancel', this.handleCanvasPointerEnd);
     dom.addEventListener('pointerleave', this.handlePointerLeave);
     dom.addEventListener('wheel', this.handleWheel, { passive: false });
   }
@@ -402,12 +535,19 @@ export class BattleSimulator {
   private clearTransientInputs(): void {
     this.heldKeys.clear();
     this.mouseDownLeft = false;
+    this.touchAttackActive = false;
     this.pendingExCast = false;
     this.downButton = -1;
+    this.touchPointers.clear();
+    this.touchPinching = false;
+    this.lastPinchDist = null;
+    this.pendingPrepTouch = null;
   }
 
   private handleWindowBlur = (): void => {
     this.clearTransientInputs();
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
   };
 
   private handleMouseDown = (e: MouseEvent): void => {
@@ -591,9 +731,11 @@ export class BattleSimulator {
   ): UnitCommand => {
     this.syncPossessedCamera(unit);
 
-    // Camera-relative horizontal XZ movement from WASD (Space/Shift intentionally reserved).
-    const fwd = (this.heldKeys.has('KeyW') ? 1 : 0) - (this.heldKeys.has('KeyS') ? 1 : 0);
-    const str = (this.heldKeys.has('KeyD') ? 1 : 0) - (this.heldKeys.has('KeyA') ? 1 : 0);
+    // Camera-relative horizontal XZ movement from WASD + virtual joystick.
+    const keyFwd = (this.heldKeys.has('KeyW') ? 1 : 0) - (this.heldKeys.has('KeyS') ? 1 : 0);
+    const keyStr = (this.heldKeys.has('KeyD') ? 1 : 0) - (this.heldKeys.has('KeyA') ? 1 : 0);
+    const fwd = THREE.MathUtils.clamp(keyFwd + this.virtualMoveY, -1, 1);
+    const str = THREE.MathUtils.clamp(keyStr + this.virtualMoveX, -1, 1);
 
     const camFwdX = -Math.sin(this.yaw);
     const camFwdZ = -Math.cos(this.yaw);
@@ -662,7 +804,7 @@ export class BattleSimulator {
         y: this.tmpAimPoint.y,
         z: this.tmpAimPoint.z,
       },
-      attack: this.mouseDownLeft,
+      attack: this.mouseDownLeft || this.touchAttackActive,
       castEx,
     };
   };
@@ -692,39 +834,164 @@ export class BattleSimulator {
     if (deltaY === 0) return;
 
     // Wheel up (deltaY < 0) dollies forward (zoom IN); wheel down dollies backward (zoom OUT).
-    let distance = -deltaY * WHEEL_ZOOM_SPEED;
-    this.camera.getWorldDirection(this.forwardVec).normalize();
-
-    if (Math.abs(this.forwardVec.y) > 1e-5) {
-      const nextY = this.camera.position.y + this.forwardVec.y * distance;
-      if (nextY < MIN_CAMERA_Y) {
-        distance = (MIN_CAMERA_Y - this.camera.position.y) / this.forwardVec.y;
-      } else if (nextY > MAX_CAMERA_Y) {
-        distance = (MAX_CAMERA_Y - this.camera.position.y) / this.forwardVec.y;
-      }
-    }
-
-    this.camera.position.addScaledVector(this.forwardVec, distance);
+    this.dollyCamera(-deltaY * WHEEL_ZOOM_SPEED);
   };
 
+  private getPinchDistance(): number | null {
+    if (this.touchPointers.size < 2) return null;
+    const pts = Array.from(this.touchPointers.values());
+    return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  }
+
+  private handleTouchPointerDown(e: PointerEvent): void {
+    e.preventDefault();
+    this.placementMarker.visible = false;
+    try {
+      this.renderer.domElement.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors.
+    }
+
+    this.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (this.touchPointers.size >= 2) {
+      this.touchPinching = true;
+      this.pendingPrepTouch = null;
+      this.lastPinchDist = this.getPinchDistance();
+      return;
+    }
+
+    this.touchPinching = false;
+    this.lastPinchDist = null;
+    if (this.phase === 'PREP') {
+      this.pendingPrepTouch = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        dragged: false,
+      };
+    }
+  }
+
+  private handleTouchPointerMove(e: PointerEvent): void {
+    const prev = this.touchPointers.get(e.pointerId);
+    if (!prev) return;
+    e.preventDefault();
+
+    const dx = e.clientX - prev.x;
+    const dy = e.clientY - prev.y;
+    prev.x = e.clientX;
+    prev.y = e.clientY;
+
+    if (this.phase !== 'PREP' && this.paused) return;
+
+    if (this.touchPointers.size >= 2) {
+      this.touchPinching = true;
+      this.pendingPrepTouch = null;
+      const dist = this.getPinchDistance();
+      if (dist !== null && this.lastPinchDist !== null) {
+        this.zoomCameraByPinch(dist - this.lastPinchDist);
+      }
+      this.lastPinchDist = dist;
+      return;
+    }
+
+    if (this.touchPinching) return;
+
+    if (this.phase === 'PREP') {
+      const pending = this.pendingPrepTouch;
+      if (pending && pending.pointerId === e.pointerId) {
+        if (!pending.dragged) {
+          const moved = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
+          if (moved >= PREP_TOUCH_DRAG_THRESHOLD) {
+            pending.dragged = true;
+            this.applyPrepTouchAt(pending.startX, pending.startY);
+            this.applyPrepTouchAt(e.clientX, e.clientY);
+          }
+        } else {
+          this.applyPrepTouchAt(e.clientX, e.clientY);
+        }
+      }
+      return;
+    }
+
+    // BATTLE / RESULT: 한 손가락 드래그로 시야 회전
+    this.rotateCameraByDelta(dx, dy);
+  }
+
+  private handleCanvasPointerEnd = (e: PointerEvent): void => {
+    if (e.pointerType !== 'touch') return;
+    const isCancel = e.type === 'pointercancel';
+    const pending = this.pendingPrepTouch;
+
+    if (
+      !isCancel &&
+      this.phase === 'PREP' &&
+      !this.touchPinching &&
+      pending &&
+      pending.pointerId === e.pointerId &&
+      !pending.dragged
+    ) {
+      this.applyPrepTouchAt(e.clientX, e.clientY);
+    }
+
+    this.touchPointers.delete(e.pointerId);
+    if (pending && pending.pointerId === e.pointerId) {
+      this.pendingPrepTouch = null;
+    }
+    if (this.touchPointers.size < 2) {
+      this.lastPinchDist = null;
+    }
+    if (this.touchPointers.size === 0) {
+      this.touchPinching = false;
+    }
+  };
+
+  private applyPrepTouchAt(clientX: number, clientY: number): void {
+    this.placementMarker.visible = false;
+    if (this.prepTouchMode === 'place') {
+      const def = getUnitDef(this.selectedUnitId);
+      if (!def) return;
+      const hit = this.raycastFloorAt(clientX, clientY);
+      if (!hit || !this.isInsideArena(hit.x, hit.z, def.radius)) return;
+      if (this.hasUnitOverlap(hit.x, hit.z, def.radius)) return;
+      this.spawnUnit(def, this.selectedTeam, hit.x, hit.z);
+      this.emitState();
+    } else {
+      const unit = this.raycastUnitAt(clientX, clientY);
+      if (!unit) return;
+      this.removeUnit(unit.id);
+      this.emitState();
+    }
+  }
+
   private handlePointerDown = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      this.handleTouchPointerDown(e);
+      return;
+    }
     if (this.phase !== 'PREP') return;
     if (e.button !== 0 && e.button !== 2) return;
 
     this.downButton = e.button;
     if (e.button === 0) {
-      this.tryPlaceUnitAt(e);
+      this.tryPlaceUnitAt(e.clientX, e.clientY);
     } else {
       this.placementMarker.visible = false;
-      this.tryRemoveUnitAt(e);
+      this.tryRemoveUnitAt(e.clientX, e.clientY);
     }
   };
 
-  private handlePointerLeave = (): void => {
+  private handlePointerLeave = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') return;
     this.placementMarker.visible = false;
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      this.handleTouchPointerMove(e);
+      return;
+    }
     if (this.phase !== 'PREP') {
       this.placementMarker.visible = false;
       return;
@@ -739,7 +1006,7 @@ export class BattleSimulator {
 
     if (this.downButton === 2) {
       this.placementMarker.visible = false;
-      this.tryRemoveUnitAt(e);
+      this.tryRemoveUnitAt(e.clientX, e.clientY);
       return;
     }
 
@@ -749,7 +1016,7 @@ export class BattleSimulator {
       return;
     }
 
-    const hit = this.raycastFloor(e);
+    const hit = this.raycastFloorAt(e.clientX, e.clientY);
     if (!hit || !this.isInsideArena(hit.x, hit.z, def.radius)) {
       this.placementMarker.visible = false;
       return;
@@ -769,6 +1036,7 @@ export class BattleSimulator {
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') return;
     if (e.button === this.downButton) {
       this.downButton = -1;
     }
@@ -786,10 +1054,10 @@ export class BattleSimulator {
     return false;
   }
 
-  private tryPlaceUnitAt(e: PointerEvent): void {
+  private tryPlaceUnitAt(clientX: number, clientY: number): void {
     const def = getUnitDef(this.selectedUnitId);
     if (!def) return;
-    const hit = this.raycastFloor(e);
+    const hit = this.raycastFloorAt(clientX, clientY);
     if (!hit || !this.isInsideArena(hit.x, hit.z, def.radius)) return;
     if (this.hasUnitOverlap(hit.x, hit.z, def.radius)) return;
     this.spawnUnit(def, this.selectedTeam, hit.x, hit.z);
@@ -797,28 +1065,29 @@ export class BattleSimulator {
     this.placementMarker.visible = false;
   }
 
-  private tryRemoveUnitAt(e: PointerEvent): void {
-    const unit = this.raycastUnit(e);
+  private tryRemoveUnitAt(clientX: number, clientY: number): void {
+    const unit = this.raycastUnitAt(clientX, clientY);
     if (!unit) return;
     this.removeUnit(unit.id);
     this.emitState();
   }
 
-  private updatePointerNdc(e: PointerEvent): void {
+  private updatePointerNdcFromClient(clientX: number, clientY: number): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   }
 
-  private raycastFloor(e: PointerEvent): THREE.Vector3 | null {
-    this.updatePointerNdc(e);
+  private raycastFloorAt(clientX: number, clientY: number): THREE.Vector3 | null {
+    this.updatePointerNdcFromClient(clientX, clientY);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const hits = this.raycaster.intersectObject(this.floorMesh, false);
     return hits.length > 0 ? hits[0].point : null;
   }
 
-  private raycastUnit(e: PointerEvent): RuntimeUnit | null {
-    this.updatePointerNdc(e);
+  private raycastUnitAt(clientX: number, clientY: number): RuntimeUnit | null {
+    this.updatePointerNdcFromClient(clientX, clientY);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
 
     const targets: THREE.Object3D[] = this.units.map((u) => u.visual.hitProxy);
@@ -929,8 +1198,10 @@ export class BattleSimulator {
     // Free-fly camera movement is disabled while directly possessing a unit.
     if (this.phase === 'BATTLE' && this.possessedUnitId !== null) return;
 
-    const fwd = (this.heldKeys.has('KeyW') ? 1 : 0) - (this.heldKeys.has('KeyS') ? 1 : 0);
-    const str = (this.heldKeys.has('KeyD') ? 1 : 0) - (this.heldKeys.has('KeyA') ? 1 : 0);
+    const keyFwd = (this.heldKeys.has('KeyW') ? 1 : 0) - (this.heldKeys.has('KeyS') ? 1 : 0);
+    const keyStr = (this.heldKeys.has('KeyD') ? 1 : 0) - (this.heldKeys.has('KeyA') ? 1 : 0);
+    const fwd = THREE.MathUtils.clamp(keyFwd + this.virtualMoveY, -1, 1);
+    const str = THREE.MathUtils.clamp(keyStr + this.virtualMoveX, -1, 1);
     const up =
       (this.heldKeys.has('Space') ? 1 : 0) -
       (this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight') ? 1 : 0);
@@ -1775,7 +2046,7 @@ export class BattleSimulator {
 
       const horizDist = Math.hypot(targetX - startX, targetZ - startZ);
       const speed = Math.max(2, burst.projectileSpeed);
-      const flightTime = Math.max(0.20, Math.min(2.2, horizDist / speed));
+      const flightTime = Math.max(0.2, Math.min(2.2, horizDist / speed));
 
       const vx = (targetX - startX) / flightTime;
       const vz = (targetZ - startZ) / flightTime;
