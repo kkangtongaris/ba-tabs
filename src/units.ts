@@ -120,6 +120,13 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     burstCount: 7,
     burstInterval: 0.085,
     verticalSpread: 0.02,
+    projectileRadius: 0.04,
+    projectileLength: 0.5,
+    projectileColor: 0xfb923c,
+    projectileShape: 'tracer',
+    muzzleScale: 0.72,
+    muzzleColor: 0xfde047,
+    impactEffect: 'mg_spark',
     modelPath: './models/Hina.glb',
     modelHeight: 1.55,
     modelYawOffset: 0,
@@ -139,10 +146,13 @@ export const UNIT_DEFS: readonly UnitDef[] = [
       knockback: 0.65, // 한 번 발사당 2.6 유지 (4발 × 0.65)
       range: 16,
       projectileRadius: 0.14,
-      projectileLength: 1.0,
+      projectileLength: 3.4, // 긴 검은 창/바늘 형태
       projectileColor: 0xd946ef,
-      muzzleScale: 1.25,
+      projectileShape: 'dark_lance',
+      muzzleScale: 1.35,
       muzzleColor: 0xe879f9,
+      impactEffect: 'dark_magenta',
+      exAura: 'dark_magenta',
       pelletsPerShot: 4, // 2 → 4 (총 70발 → 140발)
       spreadAngle: Math.PI / 6, // 30도 (-15° ~ +15° 랜덤)
       verticalSpread: 0.03,

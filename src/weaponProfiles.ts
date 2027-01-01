@@ -11,7 +11,13 @@ export type WeaponType =
   | 'MT'
   | 'FT';
 
-export type ImpactEffectKind = 'spark' | 'explosion' | 'beam' | 'flame';
+export type ImpactEffectKind =
+  | 'spark'
+  | 'explosion'
+  | 'beam'
+  | 'flame'
+  | 'dark_magenta'
+  | 'mg_spark';
 
 export interface WeaponProfile {
   label: string;
@@ -106,16 +112,16 @@ export const WEAPON_PROFILES: Record<WeaponType, WeaponProfile> = {
     defaultRange: 11.5,
     preferredMinRangeRatio: 0.55,
     projectileSpeed: 26,
-    projectileRadius: 0.09,
-    projectileLength: 0.78,
-    projectileColor: 0xfde047,
-    muzzleScale: 0.85,
-    muzzleColor: 0xfef08a,
+    projectileRadius: 0.04, // 기존 0.09 → 0.04 (절반 이하로 축소)
+    projectileLength: 0.5, // 꼬리가 빠지는 바늘형 길이
+    projectileColor: 0xfb923c,
+    muzzleScale: 0.72,
+    muzzleColor: 0xfde047,
     pelletsPerShot: 1,
     spreadAngle: 0.045,
     splashRadius: 0,
     knockback: 3.6,
-    impactEffect: 'spark',
+    impactEffect: 'mg_spark',
   },
   SR: {
     label: '저격소총',

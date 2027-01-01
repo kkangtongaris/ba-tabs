@@ -17,7 +17,9 @@ export interface Vec3Like {
 
 export type SpreadPattern = 'sweep' | 'fan' | 'random';
 
-export type ProjectileShape = 'default' | 'missile';
+export type ProjectileShape = 'default' | 'missile' | 'dark_lance' | 'tracer';
+
+export type ExAuraKind = 'dark_magenta';
 
 export interface SpawnOffset {
   right: number;
@@ -120,6 +122,8 @@ export interface ExSkillDef {
   fireOnExStep?: number;
   // Optional frontal shield deflection & splash mitigation while casting EX.
   shield?: ExShieldDef;
+  projectileShape?: ProjectileShape;
+  exAura?: ExAuraKind;
 }
 
 export interface UnitAltFormDef {
@@ -266,6 +270,24 @@ export interface UnitAnimController {
   modelRoot: THREE.Object3D;
 }
 
+export interface ExAuraState {
+  kind: ExAuraKind;
+  group: THREE.Group;
+  inkDisc: THREE.Mesh;
+  floorGlow: THREE.Mesh;
+  pillar: THREE.Mesh;
+  slashRing: THREE.Mesh;
+  darkRing: THREE.Mesh;
+  inkMat: THREE.MeshBasicMaterial;
+  floorGlowMat: THREE.MeshBasicMaterial;
+  pillarMat: THREE.MeshBasicMaterial;
+  slashRingMat: THREE.MeshBasicMaterial;
+  darkRingMat: THREE.MeshBasicMaterial;
+  elapsed: number;
+  fireDelay: number;
+  totalDuration: number;
+}
+
 export interface UnitVisual {
   root: THREE.Group;
   bodyGroup: THREE.Group;
@@ -284,6 +306,7 @@ export interface UnitVisual {
   isCastingEx: boolean;
   isAltForm: boolean;
   exTimerFallback: number;
+  exAura: ExAuraState | null;
   selfHidden: boolean;
   disposed: boolean;
 }

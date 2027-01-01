@@ -97,6 +97,7 @@ export class BattleSimulator {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly arenaGroup: THREE.Object3D;
   private readonly floorMesh: THREE.Mesh;
   private readonly placementMarker: THREE.Mesh;
   private readonly effects: EffectsManager;
@@ -183,12 +184,15 @@ export class BattleSimulator {
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.domElement.style.touchAction = 'none';
+    this.renderer.domElement.style.userSelect = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.setupLights();
 
     const arena = createArenaVisuals(ARENA_WIDTH, ARENA_DEPTH);
-    this.scene.add(arena.group);
+    this.arenaGroup = arena.group;
+    this.scene.add(this.arenaGroup);
     this.floorMesh = arena.floorMesh;
 
     this.placementMarker = createPlacementMarker();
@@ -266,6 +270,7 @@ export class BattleSimulator {
     if (!this.cameraControlEnabled) return;
     if (this.phase === 'BATTLE' && this.possessedUnitId !== null) return;
     if (this.phase !== 'PREP' && this.paused) return;
+    if (!Number.isFinite(deltaDist)) return;
 
     this.dollyCamera(deltaDist * PINCH_ZOOM_SPEED);
   }
@@ -291,6 +296,9 @@ export class BattleSimulator {
 
   public pauseBattle(): void {
     if (this.phase !== 'BATTLE' && this.phase !== 'RESULT') return;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
     this.clearTransientInputs();
     this.virtualMoveX = 0;
     this.virtualMoveY = 0;
@@ -328,8 +336,11 @@ export class BattleSimulator {
     this.paused = false;
     this.wasLockedThisRun = false;
     this.possessedUnitId = null;
+    this.lastHudKey = '';
     this.placementMarker.visible = false;
     this.clearTransientInputs();
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
     this.emitState();
 
     if (!this.isCoarsePointer()) {
@@ -340,6 +351,7 @@ export class BattleSimulator {
 
   public resumeSpectating(): void {
     if (this.phase !== 'BATTLE' && this.phase !== 'RESULT') return;
+    this.clearTransientInputs();
     if (this.isCoarsePointer()) {
       this.paused = false;
       this.emitState();
@@ -349,6 +361,7 @@ export class BattleSimulator {
   }
 
   public returnToPrep(): void {
+    if (this.phase === 'PREP') return;
     if (document.pointerLockElement === this.renderer.domElement) {
       document.exitPointerLock();
     }
@@ -410,6 +423,9 @@ export class BattleSimulator {
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     window.removeEventListener('resize', this.handleResize);
@@ -419,6 +435,9 @@ export class BattleSimulator {
     window.removeEventListener('mousedown', this.handleMouseDown);
     window.removeEventListener('mouseup', this.handleMouseUp);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointerup', this.handleCanvasPointerEnd);
+    window.removeEventListener('pointercancel', this.handleCanvasPointerEnd);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('pointerlockerror', this.handlePointerLockError);
     document.removeEventListener('mousemove', this.handleLockedMouseMove);
@@ -427,12 +446,16 @@ export class BattleSimulator {
     dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('pointerdown', this.handlePointerDown);
     dom.removeEventListener('pointermove', this.handlePointerMove);
-    dom.removeEventListener('pointerup', this.handleCanvasPointerEnd);
-    dom.removeEventListener('pointercancel', this.handleCanvasPointerEnd);
+    dom.removeEventListener('lostpointercapture', this.handleCanvasPointerEnd);
     dom.removeEventListener('pointerleave', this.handlePointerLeave);
     dom.removeEventListener('wheel', this.handleWheel);
 
+    this.clearTransientInputs();
     this.clearEntities();
+    this.scene.remove(this.placementMarker);
+    disposeObject3D(this.placementMarker);
+    this.scene.remove(this.arenaGroup);
+    disposeObject3D(this.arenaGroup);
     this.effects.dispose();
     this.renderer.dispose();
     dom.remove();
@@ -444,6 +467,14 @@ export class BattleSimulator {
 
   private requestPointerLockSafe(): void {
     const dom = this.renderer.domElement;
+    if (typeof dom.requestPointerLock !== 'function') {
+      if (this.phase === 'BATTLE' || this.phase === 'RESULT') {
+        this.paused = false;
+        this.emitState();
+      }
+      return;
+    }
+
     try {
       const maybePromise = dom.requestPointerLock() as unknown as Promise<void> | undefined;
       if (maybePromise && typeof maybePromise.catch === 'function') {
@@ -453,7 +484,7 @@ export class BattleSimulator {
       }
     } catch {
       if (this.phase === 'BATTLE' || this.phase === 'RESULT') {
-        this.heldKeys.clear();
+        this.clearTransientInputs();
         this.paused = true;
         this.emitState();
       }
@@ -510,6 +541,9 @@ export class BattleSimulator {
     window.addEventListener('mousedown', this.handleMouseDown);
     window.addEventListener('mouseup', this.handleMouseUp);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointerup', this.handleCanvasPointerEnd);
+    window.addEventListener('pointercancel', this.handleCanvasPointerEnd);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('pointerlockerror', this.handlePointerLockError);
     document.addEventListener('mousemove', this.handleLockedMouseMove);
@@ -518,8 +552,7 @@ export class BattleSimulator {
     dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('pointermove', this.handlePointerMove);
-    dom.addEventListener('pointerup', this.handleCanvasPointerEnd);
-    dom.addEventListener('pointercancel', this.handleCanvasPointerEnd);
+    dom.addEventListener('lostpointercapture', this.handleCanvasPointerEnd);
     dom.addEventListener('pointerleave', this.handlePointerLeave);
     dom.addEventListener('wheel', this.handleWheel, { passive: false });
   }
@@ -538,16 +571,37 @@ export class BattleSimulator {
     this.touchAttackActive = false;
     this.pendingExCast = false;
     this.downButton = -1;
+
+    const activePointerIds = Array.from(this.touchPointers.keys());
     this.touchPointers.clear();
     this.touchPinching = false;
     this.lastPinchDist = null;
     this.pendingPrepTouch = null;
+
+    const dom = this.renderer.domElement;
+    for (const pointerId of activePointerIds) {
+      try {
+        if (dom.hasPointerCapture?.(pointerId)) {
+          dom.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore release errors.
+      }
+    }
   }
 
   private handleWindowBlur = (): void => {
     this.clearTransientInputs();
     this.virtualMoveX = 0;
     this.virtualMoveY = 0;
+  };
+
+  private handleVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.clearTransientInputs();
+      this.virtualMoveX = 0;
+      this.virtualMoveY = 0;
+    }
   };
 
   private handleMouseDown = (e: MouseEvent): void => {
@@ -687,6 +741,7 @@ export class BattleSimulator {
 
   private enterPossession(unit: RuntimeUnit): void {
     this.possessedUnitId = unit.id;
+    this.lastHudKey = '';
     this.clearTransientInputs();
 
     // Unit forward is (sin(yaw), 0, cos(yaw)); Three.js camera forward is (-sin(camYaw), 0, -cos(camYaw)).
@@ -706,6 +761,7 @@ export class BattleSimulator {
     if (this.possessedUnitId === null) return;
     const prevId = this.possessedUnitId;
     this.possessedUnitId = null;
+    this.lastHudKey = '';
     this.clearTransientInputs();
 
     this.setUnitCommandProvider(prevId, null);
@@ -751,17 +807,18 @@ export class BattleSimulator {
     }
 
     // Raw center-screen raycast strictly with zero aim assist or torso-height override.
+    // Ignore allies so teammates standing in front don't block the player's crosshair aim.
     this.pointerNdc.set(0, 0);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
 
-    const otherProxies: THREE.Object3D[] = [];
+    const enemyProxies: THREE.Object3D[] = [];
     for (const candidate of this.units) {
-      if (candidate.alive && candidate.id !== unit.id) {
-        otherProxies.push(candidate.visual.hitProxy);
+      if (candidate.alive && candidate.team !== unit.team) {
+        enemyProxies.push(candidate.visual.hitProxy);
       }
     }
 
-    const proxyHits = this.raycaster.intersectObjects(otherProxies, false);
+    const proxyHits = this.raycaster.intersectObjects(enemyProxies, false);
     if (proxyHits.length > 0) {
       this.tmpAimPoint.copy(proxyHits[0].point);
     } else if (!this.raycaster.ray.intersectPlane(this.groundPlane, this.tmpAimPoint)) {
@@ -774,8 +831,19 @@ export class BattleSimulator {
     const aimX = horizDist > 1e-3 ? dx / horizDist : camFwdX;
     const aimZ = horizDist > 1e-3 ? dz / horizDist : camFwdZ;
 
-    const castEx = this.pendingExCast;
-    this.pendingExCast = false;
+    // Buffer EX input while only a normal attack windup is pending.
+    const canBufferEx =
+      this.pendingExCast &&
+      unit.stunTimer <= 0 &&
+      Boolean(unit.def.ex) &&
+      unit.exCooldown <= 0 &&
+      !unit.isCastingEx &&
+      unit.pendingFire !== null &&
+      unit.pendingFire.kind === 'normal';
+    const castEx = this.pendingExCast && !canBufferEx;
+    if (!canBufferEx) {
+      this.pendingExCast = false;
+    }
 
     // While stunned in 1P possession: keep mouse look, F exit, and Esc pause; ignore move/attack/EX.
     if (unit.stunTimer > 0) {
@@ -921,7 +989,9 @@ export class BattleSimulator {
 
   private handleCanvasPointerEnd = (e: PointerEvent): void => {
     if (e.pointerType !== 'touch') return;
-    const isCancel = e.type === 'pointercancel';
+    if (!this.touchPointers.has(e.pointerId)) return;
+
+    const isCancel = e.type === 'pointercancel' || e.type === 'lostpointercapture';
     const pending = this.pendingPrepTouch;
 
     if (
@@ -936,6 +1006,16 @@ export class BattleSimulator {
     }
 
     this.touchPointers.delete(e.pointerId);
+    if (e.type !== 'lostpointercapture') {
+      try {
+        if (this.renderer.domElement.hasPointerCapture?.(e.pointerId)) {
+          this.renderer.domElement.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors.
+      }
+    }
+
     if (pending && pending.pointerId === e.pointerId) {
       this.pendingPrepTouch = null;
     }
@@ -1236,9 +1316,11 @@ export class BattleSimulator {
       this.camera.position.y += up * VERTICAL_MOVE_SPEED * realDt;
     }
 
-    if (this.camera.position.y < MIN_CAMERA_Y) {
-      this.camera.position.y = MIN_CAMERA_Y;
-    }
+    this.camera.position.y = THREE.MathUtils.clamp(
+      this.camera.position.y,
+      MIN_CAMERA_Y,
+      MAX_CAMERA_Y,
+    );
   }
 
   private loop = (now: number): void => {
@@ -1252,10 +1334,16 @@ export class BattleSimulator {
       if (!this.paused) {
         this.effects.updateShake(realDt);
         let remaining = realDt * BATTLE_SPEEDS[this.speedIndex];
+        let stateChanged = false;
         while (remaining > 1e-6) {
           const stepDt = Math.min(remaining, MAX_SIM_SUBSTEP);
-          this.stepSimulation(stepDt);
+          if (this.stepSimulation(stepDt)) {
+            stateChanged = true;
+          }
           remaining -= stepDt;
+        }
+        if (stateChanged) {
+          this.emitState();
         }
       }
     } else {
@@ -1285,8 +1373,8 @@ export class BattleSimulator {
     this.rafId = requestAnimationFrame(this.loop);
   };
 
-  private stepSimulation(dt: number): void {
-    if (dt <= 0) return;
+  private stepSimulation(dt: number): boolean {
+    if (dt <= 0) return false;
 
     const prevCounts = this.countUnits();
 
@@ -1408,9 +1496,7 @@ export class BattleSimulator {
       }
     }
 
-    if (changed) {
-      this.emitState();
-    }
+    return changed;
   }
 
   private applyUnitCommand(unit: RuntimeUnit, cmd: UnitCommand, dt: number): void {
@@ -1636,6 +1722,7 @@ export class BattleSimulator {
 
   private executeAttack(unit: RuntimeUnit, pending: PendingFire): void {
     const { def } = unit;
+    const activeStats = getActiveUnitStats(def, unit.isAltForm);
 
     if (pending.kind === 'ex' && def.ex) {
       const ex = def.ex;
@@ -1659,6 +1746,7 @@ export class BattleSimulator {
         projectileRadius: ex.projectileRadius,
         projectileLength: ex.projectileLength,
         projectileColor: ex.projectileColor,
+        projectileShape: ex.projectileShape,
         muzzleScale: ex.muzzleScale,
         muzzleColor: ex.muzzleColor ?? weaponProfile.muzzleColor,
         impactEffect:
@@ -1666,7 +1754,7 @@ export class BattleSimulator {
         splashRadius: ex.splashRadius ?? (ex.kind === 'arc_aoe' ? 4.2 : 0),
         knockback: ex.knockback,
         stunDuration: ex.stunDuration ?? 0,
-        range: ex.range ?? def.range,
+        range: ex.range ?? activeStats.range,
         baseAimPoint: { ...pending.aimPoint },
         baseAimX: pending.aimX,
         baseAimZ: pending.aimZ,
@@ -1687,8 +1775,6 @@ export class BattleSimulator {
       }
       return;
     }
-
-    const activeStats = getActiveUnitStats(def, unit.isAltForm);
 
     if (def.attackKind === 'melee') {
       const isPossessed = unit.id === this.possessedUnitId;
@@ -1909,9 +1995,9 @@ export class BattleSimulator {
         const baseDx = aimPoint.x - unit.x;
         const baseDz = aimPoint.z - unit.z;
         const baseHoriz = Math.hypot(baseDx, baseDz);
+        const aheadDot = baseDx * burst.baseAimX + baseDz * burst.baseAimZ;
         const targetInFront =
-          baseDx * burst.baseAimX + baseDz * burst.baseAimZ > 0.25 ||
-          (burst.targetId === null && unit.dashTimer <= 0);
+          burst.targetId === null ? aheadDot > 0.01 && unit.dashTimer <= 0 : aheadDot > 0.25;
         const aimX = targetInFront && baseHoriz > 1e-3 ? baseDx / baseHoriz : burst.baseAimX;
         const aimZ = targetInFront && baseHoriz > 1e-3 ? baseDz / baseHoriz : burst.baseAimZ;
 
@@ -1976,6 +2062,7 @@ export class BattleSimulator {
             dirZ,
             burst.muzzleColor ?? profile.muzzleColor,
             burst.muzzleScale ?? profile.muzzleScale,
+            burst.impactEffect,
           );
         }
 
@@ -2188,59 +2275,116 @@ export class BattleSimulator {
   private stepProjectiles(dt: number): void {
     for (let i = this.projectiles.length - 1; i >= 0; i -= 1) {
       const p = this.projectiles[i];
+      const prevX = p.x;
+      const prevY = p.y;
+      const prevZ = p.z;
+
       p.age += dt;
       p.vy -= p.gravity * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
       p.mesh.position.set(p.x, p.y, p.z);
+      if (p.mesh.userData.growIn) {
+        p.mesh.scale.z = Math.min(1, 0.22 + (p.age / 0.065) * 0.78);
+      }
 
       let remove = p.age >= p.maxAge || Math.abs(p.x) > HALF_W + 6 || Math.abs(p.z) > HALF_D + 6;
 
       if (!remove && p.kind === 'projectile') {
+        const segX = p.x - prevX;
+        const segZ = p.z - prevZ;
+        const segLenSq = segX * segX + segZ * segZ;
+        let bestTarget: RuntimeUnit | null = null;
+        let bestT = Infinity;
+        let bestX = p.x;
+        let bestY = p.y;
+        let bestZ = p.z;
+
         for (const target of this.units) {
           if (!target.alive || target.team === p.team) continue;
-          const dx = target.x - p.x;
-          const dz = target.z - p.z;
+          let t = 0;
+          if (segLenSq > 1e-8) {
+            t = ((target.x - prevX) * segX + (target.z - prevZ) * segZ) / segLenSq;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+          }
+          if (t >= bestT) continue;
+
+          const closestX = prevX + segX * t;
+          const closestZ = prevZ + segZ * t;
+          const dx = target.x - closestX;
+          const dz = target.z - closestZ;
           const horizSq = dx * dx + dz * dz;
           const hitR = target.def.radius + p.hitRadius;
-          if (horizSq <= hitR * hitR && Math.abs(p.y - target.def.hitHeight) <= target.def.hitHeight + 0.5) {
-            if (p.splashRadius > 0) {
-              this.detonateSplash(p);
-              remove = true;
-            } else if (this.tryReflectProjectile(target, p)) {
-              // 도탄 성공: 탄환 유지(remove = false), 같은 프레임에 다른 유닛에 바로 맞는 것만 방지
-            } else {
-              const speed = Math.hypot(p.vx, p.vz) || 1;
-              this.applyDamage(target, p.damage, p.vx / speed, p.vz / speed, p.knockback);
-              if (p.stunDuration > 0) {
-                this.applyStun(target, p.stunDuration);
-              }
-              const velLen = Math.hypot(p.vx, p.vy, p.vz) || 1;
-              const impactSize =
-                p.impactEffect === 'beam'
-                  ? 1.15
-                  : p.impactEffect === 'flame'
-                    ? 1.0
-                    : Math.max(0.75, p.hitRadius * 6.5);
-              this.effects.spawnImpact(
-                p.impactEffect,
-                p.x,
-                p.y,
-                p.z,
-                -p.vx / velLen,
-                -p.vy / velLen,
-                -p.vz / velLen,
-                p.explosionColor,
-                impactSize,
-              );
-              remove = true;
-            }
-            break;
+          const closestY = prevY + (p.y - prevY) * t;
+          const targetCenterY = target.y + target.def.hitHeight;
+          if (horizSq <= hitR * hitR && Math.abs(closestY - targetCenterY) <= target.def.hitHeight + 0.5) {
+            bestTarget = target;
+            bestT = t;
+            bestX = closestX;
+            bestY = closestY;
+            bestZ = closestZ;
           }
         }
+
+        if (bestTarget) {
+          p.x = bestX;
+          p.y = bestY;
+          p.z = bestZ;
+          p.mesh.position.set(p.x, p.y, p.z);
+
+          if (p.splashRadius > 0) {
+            this.detonateSplash(p);
+            remove = true;
+          } else if (this.tryReflectProjectile(bestTarget, p)) {
+            // 도탄 성공: 탄환 유지(remove = false), 같은 프레임에 다른 유닛에 바로 맞는 것만 방지
+          } else {
+            const speed = Math.hypot(p.vx, p.vz) || 1;
+            this.applyDamage(bestTarget, p.damage, p.vx / speed, p.vz / speed, p.knockback);
+            if (p.stunDuration > 0) {
+              this.applyStun(bestTarget, p.stunDuration);
+            }
+            const velLen = Math.hypot(p.vx, p.vy, p.vz) || 1;
+            const impactSize =
+              p.impactEffect === 'beam'
+                ? 1.15
+                : p.impactEffect === 'flame'
+                  ? 1.0
+                  : p.impactEffect === 'dark_magenta'
+                    ? 1.25
+                    : Math.max(0.75, p.hitRadius * 6.5);
+            this.effects.spawnImpact(
+              p.impactEffect,
+              p.x,
+              p.y,
+              p.z,
+              -p.vx / velLen,
+              -p.vy / velLen,
+              -p.vz / velLen,
+              p.explosionColor,
+              impactSize,
+            );
+            remove = true;
+          }
+        }
+
         if (!remove && p.splashRadius > 0 && p.y <= 0.16 && p.vy <= 0) {
           this.detonateSplash(p);
+          remove = true;
+        } else if (!remove && p.y <= 0.05 && p.vy < 0) {
+          const velLen = Math.hypot(p.vx, p.vy, p.vz) || 1;
+          this.effects.spawnImpact(
+            p.impactEffect,
+            p.x,
+            0.05,
+            p.z,
+            -p.vx / velLen,
+            -p.vy / velLen,
+            -p.vz / velLen,
+            p.explosionColor,
+            Math.max(0.55, p.hitRadius * 4.5),
+          );
           remove = true;
         }
       } else if (!remove && p.kind === 'arc_aoe') {
@@ -2396,6 +2540,7 @@ export class BattleSimulator {
     if (!target.alive || duration <= 0) return;
     target.stunTimer = Math.max(target.stunTimer, duration);
     target.pendingFire = null;
+    this.attackTriggeredIds.delete(target.id);
     this.removeBurstsForUnit(target.id);
     target.dashDelayTimer = 0;
     target.dashTimer = 0;
@@ -2450,6 +2595,7 @@ export class BattleSimulator {
       target.isCastingEx = false;
       target.exElapsed = 0;
       target.pendingFire = null;
+      this.attackTriggeredIds.delete(target.id);
       this.removeBurstsForUnit(target.id);
       cancelExVisual(target.visual);
       if (target.id === this.possessedUnitId) {
