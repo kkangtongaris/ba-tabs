@@ -30,6 +30,7 @@ import {
   disposeObject3D,
   disposeUnitVisual,
   launchDeathRagdoll,
+  resolveMuzzleWorldPos,
   setAltFormVisual,
   setUnitSelfHidden,
   startExVisual,
@@ -119,6 +120,7 @@ export class BattleSimulator {
   private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private readonly tmpAimPoint = new THREE.Vector3();
   private readonly tmpToUnit = new THREE.Vector3();
+  private readonly tmpMuzzlePos = new THREE.Vector3();
 
   private phase: GamePhase = 'PREP';
   private result: BattleResult = null;
@@ -1749,6 +1751,13 @@ export class BattleSimulator {
         projectileShape: ex.projectileShape,
         muzzleScale: ex.muzzleScale,
         muzzleColor: ex.muzzleColor ?? weaponProfile.muzzleColor,
+        muzzleHeight: ex.muzzleHeight ?? def.hitHeight,
+        muzzleForward: ex.muzzleForward ?? def.radius + 0.5,
+        muzzleNodeNames: ex.muzzleNodeName
+          ? [ex.muzzleNodeName]
+          : ex.kind === 'projectile' && def.muzzleNodeName
+            ? [def.muzzleNodeName]
+            : undefined,
         impactEffect:
           ex.impactEffect ?? (ex.kind === 'arc_aoe' ? 'explosion' : weaponProfile.impactEffect),
         splashRadius: ex.splashRadius ?? (ex.kind === 'arc_aoe' ? 4.2 : 0),
@@ -1766,6 +1775,58 @@ export class BattleSimulator {
       if (burst.totalShots > 1) {
         burst.timer = this.getNextBurstInterval(burst, burst.shotsFired);
         this.activeBursts.push(burst);
+      }
+
+      if (ex.subVolleys && ex.subVolleys.length > 0) {
+        for (const sub of ex.subVolleys) {
+          const subKind = sub.kind ?? 'projectile';
+          const subBurst: ActiveBurst = {
+            unitId: unit.id,
+            team: unit.team,
+            kind: subKind,
+            shotsFired: 0,
+            totalShots: Math.max(1, sub.burstCount),
+            pelletsPerShot: Math.max(1, sub.pelletsPerShot ?? 1),
+            interval: Math.max(0.01, sub.burstInterval),
+            intervals: sub.burstIntervals ? [...sub.burstIntervals] : undefined,
+            timer: Math.max(0, sub.startDelay ?? 0),
+            spreadAngle: sub.spreadAngle ?? 0,
+            verticalSpread: sub.verticalSpread ?? 0,
+            spreadPattern: sub.spreadPattern ?? 'random',
+            damage: sub.damage,
+            projectileSpeed: sub.projectileSpeed ?? activeStats.projectileSpeed,
+            projectileRadius: sub.projectileRadius ?? activeStats.projectileRadius,
+            projectileLength: sub.projectileLength ?? activeStats.projectileLength,
+            projectileColor: sub.projectileColor ?? activeStats.projectileColor,
+            projectileShape: sub.projectileShape ?? 'default',
+            muzzleScale: sub.muzzleScale ?? activeStats.muzzleScale,
+            muzzleColor: sub.muzzleColor ?? activeStats.muzzleColor,
+            muzzleHeight: def.hitHeight,
+            muzzleForward: def.radius + 0.5,
+            muzzleNodeNames: sub.muzzleNodeNames ? [...sub.muzzleNodeNames] : undefined,
+            impactEffect: sub.impactEffect ?? activeStats.impactEffect,
+            splashRadius: sub.splashRadius ?? (subKind === 'arc_aoe' ? 2.8 : 0),
+            knockback: sub.knockback ?? 0,
+            stunDuration: 0,
+            range: sub.range ?? activeStats.range,
+            baseAimPoint: { ...pending.aimPoint },
+            baseAimX: pending.aimX,
+            baseAimZ: pending.aimZ,
+            targetId: pending.targetId,
+            spawnOffsets: sub.spawnOffsets ? [...sub.spawnOffsets] : undefined,
+          };
+
+          if (subBurst.timer <= 0) {
+            this.fireBurstShot(unit, subBurst);
+            subBurst.shotsFired = 1;
+            if (subBurst.totalShots > 1) {
+              subBurst.timer = this.getNextBurstInterval(subBurst, subBurst.shotsFired);
+              this.activeBursts.push(subBurst);
+            }
+          } else {
+            this.activeBursts.push(subBurst);
+          }
+        }
       }
 
       if (ex.triggersAltForm && def.altForm) {
@@ -1844,6 +1905,9 @@ export class BattleSimulator {
         projectileShape: activeStats.projectileShape,
         muzzleScale: activeStats.muzzleScale,
         muzzleColor: activeStats.muzzleColor,
+        muzzleHeight: def.muzzleHeight ?? def.hitHeight,
+        muzzleForward: def.muzzleForward ?? def.radius + 0.5,
+        muzzleNodeNames: def.muzzleNodeName ? [def.muzzleNodeName] : undefined,
         impactEffect: activeStats.impactEffect,
         splashRadius:
           def.attackKind === 'arc_aoe'
@@ -1888,6 +1952,9 @@ export class BattleSimulator {
           projectileShape: sub.projectileShape ?? 'default',
           muzzleScale: sub.muzzleScale ?? activeStats.muzzleScale,
           muzzleColor: sub.muzzleColor ?? activeStats.muzzleColor,
+          muzzleHeight: def.hitHeight,
+          muzzleForward: def.radius + 0.5,
+          muzzleNodeNames: sub.muzzleNodeNames ? [...sub.muzzleNodeNames] : undefined,
           impactEffect: sub.impactEffect ?? activeStats.impactEffect,
           splashRadius: sub.splashRadius ?? (subKind === 'arc_aoe' ? 2.8 : 0),
           knockback: sub.knockback ?? 0,
@@ -2007,7 +2074,15 @@ export class BattleSimulator {
         let fallbackX = unit.x;
         let fallbackZ = unit.z;
 
-        if (burst.spawnOffsets && burst.spawnOffsets.length > 0) {
+        const hasSpawnOffsets = Boolean(burst.spawnOffsets && burst.spawnOffsets.length > 0);
+        const nodeList =
+          burst.muzzleNodeNames ?? (hasSpawnOffsets ? undefined : ['fire_01']);
+
+        if (nodeList && resolveMuzzleWorldPos(unit, nodeList, burst.shotsFired, this.tmpMuzzlePos)) {
+          startX = this.tmpMuzzlePos.x;
+          startY = Math.max(0.1, this.tmpMuzzlePos.y);
+          startZ = this.tmpMuzzlePos.z;
+        } else if (hasSpawnOffsets && burst.spawnOffsets) {
           const offset = burst.spawnOffsets[burst.shotsFired % burst.spawnOffsets.length];
           const rightX = -aimZ;
           const rightZ = aimX;
@@ -2018,9 +2093,9 @@ export class BattleSimulator {
           startY = Math.max(0.25, unit.y + def.hitHeight + offset.up);
           startZ = fallbackZ + aimZ * forwardOff;
         } else {
-          const muzzleOffset = def.radius + 0.5;
+          const muzzleOffset = burst.muzzleForward ?? def.muzzleForward ?? def.radius + 0.5;
           startX = unit.x + aimX * muzzleOffset;
-          startY = def.hitHeight;
+          startY = Math.max(0.15, unit.y + (burst.muzzleHeight ?? def.muzzleHeight ?? def.hitHeight));
           startZ = unit.z + aimZ * muzzleOffset;
         }
 
@@ -2113,7 +2188,15 @@ export class BattleSimulator {
       let startX = unit.x;
       let startY = def.hitHeight + 0.55;
       let startZ = unit.z;
-      if (burst.spawnOffsets && burst.spawnOffsets.length > 0) {
+      if (
+        burst.muzzleNodeNames &&
+        burst.muzzleNodeNames.length > 0 &&
+        resolveMuzzleWorldPos(unit, burst.muzzleNodeNames, burst.shotsFired, this.tmpMuzzlePos)
+      ) {
+        startX = this.tmpMuzzlePos.x;
+        startY = Math.max(0.2, this.tmpMuzzlePos.y);
+        startZ = this.tmpMuzzlePos.z;
+      } else if (burst.spawnOffsets && burst.spawnOffsets.length > 0) {
         const offset = burst.spawnOffsets[burst.shotsFired % burst.spawnOffsets.length];
         const rightX = -burst.baseAimZ;
         const rightZ = burst.baseAimX;

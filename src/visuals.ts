@@ -56,7 +56,7 @@ const loggedClipPaths = new Set<string>();
 const loggedMeshPaths = new Set<string>();
 const failedModelPaths = new Set<string>();
 
-// --- Shared procedural assets for Dark Magenta (Hina EX) ---
+// --- Shared procedural assets for Dark Magenta (Hina EX) & Dark Cyan (Shiroko*Terror EX) ---
 interface DarkLanceSharedAssets {
   ribbonGeo: THREE.PlaneGeometry;
   headConeGeo: THREE.ConeGeometry;
@@ -76,6 +76,39 @@ interface DarkAuraSharedAssets {
   slashBurstTex: THREE.CanvasTexture;
 }
 
+interface CyanAuraSharedAssets {
+  discGeo: THREE.PlaneGeometry;
+  shardGeos: readonly [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry];
+  inkSwirlTex: THREE.CanvasTexture;
+  floorGlowTex: THREE.CanvasTexture;
+  slashArcTex: THREE.CanvasTexture;
+  darkArcTex: THREE.CanvasTexture;
+}
+
+interface CyanShardParticle {
+  obj: THREE.Object3D;
+  coreMat: THREE.MeshBasicMaterial;
+  rimMat: THREE.MeshBasicMaterial | null;
+  delay: number;
+  life: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  baseScale: number;
+  peakOpacity: number;
+}
+
+interface CyanAuraExtra {
+  shardsGroup: THREE.Group;
+  shards: CyanShardParticle[];
+}
+
 interface TracerSharedAssets {
   ribbonGeo: THREE.PlaneGeometry;
   glowMat: THREE.MeshBasicMaterial;
@@ -84,7 +117,11 @@ interface TracerSharedAssets {
 
 let darkLanceAssets: DarkLanceSharedAssets | null = null;
 let darkAuraAssets: DarkAuraSharedAssets | null = null;
+let cyanAuraAssets: CyanAuraSharedAssets | null = null;
 let tracerAssets: TracerSharedAssets | null = null;
+
+// src/types.ts 수정 없이 dark_cyan 파편 상태를 안전하게 관리
+const cyanAuraExtrasMap = new WeakMap<THREE.Group, CyanAuraExtra>();
 
 function makeCanvas2D(width: number, height: number): {
   canvas: HTMLCanvasElement;
@@ -107,11 +144,43 @@ function finalizeTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
   return tex;
 }
 
+function drawBrushArcOnCtx(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  startAngle: number,
+  sweep: number,
+  rStart: number,
+  rEnd: number,
+  maxThick: number,
+  color: string,
+  power = 0.72,
+  steps = 36,
+): void {
+  const outer: [number, number][] = [];
+  const inner: [number, number][] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const a = startAngle + sweep * t;
+    const r = rStart + (rEnd - rStart) * t;
+    const w = Math.sin(t * Math.PI) ** power * maxThick;
+    outer.push([cx + Math.cos(a) * (r + w * 0.62), cy + Math.sin(a) * (r + w * 0.62)]);
+    inner.push([cx + Math.cos(a) * (r - w * 0.38), cy + Math.sin(a) * (r - w * 0.38)]);
+  }
+
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(outer[0][0], outer[0][1]);
+  for (let i = 1; i < outer.length; i += 1) ctx.lineTo(outer[i][0], outer[i][1]);
+  for (let i = inner.length - 1; i >= 0; i -= 1) ctx.lineTo(inner[i][0], inner[i][1]);
+  ctx.closePath();
+  ctx.fill();
+}
+
 function createDarkLanceGlowTexture(): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas2D(512, 128);
   const cy = 64;
 
-  // 앞쪽 탄두 주변의 강한 보라빛 확산 오라
   const headGlow = ctx.createRadialGradient(392, cy, 4, 392, cy, 64);
   headGlow.addColorStop(0, 'rgba(245, 208, 254, 0.92)');
   headGlow.addColorStop(0.32, 'rgba(217, 70, 239, 0.72)');
@@ -126,7 +195,6 @@ function createDarkLanceGlowTexture(): THREE.CanvasTexture {
   ctx.fill();
   ctx.restore();
 
-  // 긴 꼬리 마젠타 그라데이션
   const grad = ctx.createLinearGradient(8, cy, 504, cy);
   grad.addColorStop(0, 'rgba(126, 34, 206, 0)');
   grad.addColorStop(0.28, 'rgba(168, 85, 247, 0.45)');
@@ -145,7 +213,6 @@ function createDarkLanceGlowTexture(): THREE.CanvasTexture {
   ctx.closePath();
   ctx.fill();
 
-  // 뒤로 젖혀진 예리한 보라색 에너지 지느러미
   ctx.fillStyle = 'rgba(232, 121, 249, 0.72)';
   ctx.beginPath();
   ctx.moveTo(432, cy - 10);
@@ -168,7 +235,6 @@ function createDarkLanceCoreTexture(): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas2D(512, 128);
   const cy = 64;
 
-  // 어두운 보라색 테두리(앤티앨리어싱 및 경계 대비 강화)
   ctx.fillStyle = 'rgba(59, 7, 100, 0.85)';
   ctx.beginPath();
   ctx.moveTo(500, cy);
@@ -180,7 +246,6 @@ function createDarkLanceCoreTexture(): THREE.CanvasTexture {
   ctx.closePath();
   ctx.fill();
 
-  // 내부 순수 칠흑색 창/바늘 본체
   ctx.fillStyle = '#05010a';
   ctx.beginPath();
   ctx.moveTo(494, cy);
@@ -192,7 +257,6 @@ function createDarkLanceCoreTexture(): THREE.CanvasTexture {
   ctx.closePath();
   ctx.fill();
 
-  // 뒤로 갈라지는 검은 먹물 가시
   ctx.beginPath();
   ctx.moveTo(395, cy - 14);
   ctx.quadraticCurveTo(328, cy - 34, 248, cy - 38);
@@ -235,48 +299,16 @@ function createDarkInkVortexTexture(): THREE.CanvasTexture {
   const cx = 256;
   const cy = 256;
 
-  const drawBrushArc = (
-    startAngle: number,
-    sweep: number,
-    rStart: number,
-    rEnd: number,
-    maxThick: number,
-    color: string,
-  ): void => {
-    const steps = 34;
-    const outer: [number, number][] = [];
-    const inner: [number, number][] = [];
-    for (let i = 0; i <= steps; i += 1) {
-      const t = i / steps;
-      const a = startAngle + sweep * t;
-      const r = rStart + (rEnd - rStart) * t;
-      const w = Math.sin(t * Math.PI) ** 0.72 * maxThick;
-      outer.push([cx + Math.cos(a) * (r + w * 0.62), cy + Math.sin(a) * (r + w * 0.62)]);
-      inner.push([cx + Math.cos(a) * (r - w * 0.38), cy + Math.sin(a) * (r - w * 0.38)]);
-    }
+  drawBrushArcOnCtx(ctx, cx, cy, 0.2, 2.75, 114, 168, 36, 'rgba(46, 16, 101, 0.72)');
+  drawBrushArcOnCtx(ctx, cx, cy, 2.15, 2.6, 120, 174, 34, 'rgba(46, 16, 101, 0.7)');
+  drawBrushArcOnCtx(ctx, cx, cy, 4.2, 2.45, 112, 164, 30, 'rgba(46, 16, 101, 0.68)');
 
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(outer[0][0], outer[0][1]);
-    for (let i = 1; i < outer.length; i += 1) ctx.lineTo(outer[i][0], outer[i][1]);
-    for (let i = inner.length - 1; i >= 0; i -= 1) ctx.lineTo(inner[i][0], inner[i][1]);
-    ctx.closePath();
-    ctx.fill();
-  };
+  drawBrushArcOnCtx(ctx, cx, cy, 0.05, 2.85, 112, 162, 28, 'rgba(5, 1, 10, 0.96)');
+  drawBrushArcOnCtx(ctx, cx, cy, 2.05, 2.75, 118, 170, 26, 'rgba(5, 1, 10, 0.95)');
+  drawBrushArcOnCtx(ctx, cx, cy, 4.15, 2.55, 110, 158, 24, 'rgba(5, 1, 10, 0.94)');
+  drawBrushArcOnCtx(ctx, cx, cy, 1.1, 1.9, 148, 206, 15, 'rgba(5, 1, 10, 0.92)');
+  drawBrushArcOnCtx(ctx, cx, cy, 4.5, 1.85, 152, 212, 14, 'rgba(5, 1, 10, 0.92)');
 
-  // 바깥쪽 은은한 암자색 먹물 번짐
-  drawBrushArc(0.2, 2.75, 114, 168, 36, 'rgba(46, 16, 101, 0.72)');
-  drawBrushArc(2.15, 2.6, 120, 174, 34, 'rgba(46, 16, 101, 0.7)');
-  drawBrushArc(4.2, 2.45, 112, 164, 30, 'rgba(46, 16, 101, 0.68)');
-
-  // 진한 칠흑색 붓질 소용돌이 아크
-  drawBrushArc(0.05, 2.85, 112, 162, 28, 'rgba(5, 1, 10, 0.96)');
-  drawBrushArc(2.05, 2.75, 118, 170, 26, 'rgba(5, 1, 10, 0.95)');
-  drawBrushArc(4.15, 2.55, 110, 158, 24, 'rgba(5, 1, 10, 0.94)');
-  drawBrushArc(1.1, 1.9, 148, 206, 15, 'rgba(5, 1, 10, 0.92)');
-  drawBrushArc(4.5, 1.85, 152, 212, 14, 'rgba(5, 1, 10, 0.92)');
-
-  // 바깥으로 튕겨 나가는 날카로운 먹물 가시/방울
   const spikes = 12;
   for (let i = 0; i < spikes; i += 1) {
     const a = (i / spikes) * Math.PI * 2 + (i % 2) * 0.14;
@@ -301,7 +333,6 @@ function createDarkInkVortexTexture(): THREE.CanvasTexture {
     ctx.closePath();
     ctx.fill();
 
-    // 튀는 작은 먹물 방울
     const dr = tipR + 8 + (i % 2) * 9;
     const da = tipA + 0.06;
     ctx.beginPath();
@@ -309,7 +340,6 @@ function createDarkInkVortexTexture(): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  // 중앙은 비워서 캐릭터 발이 또렷하게 보이게 정리
   ctx.globalCompositeOperation = 'destination-out';
   const cutout = ctx.createRadialGradient(cx, cy, 42, cx, cy, 98);
   cutout.addColorStop(0, 'rgba(0, 0, 0, 1)');
@@ -338,7 +368,6 @@ function createDarkFloorGlowTexture(): THREE.CanvasTexture {
 function createDarkPillarTexture(): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas2D(512, 256);
 
-  // 바닥 쪽 강한 흰-핑크 에너지 띠
   const baseGrad = ctx.createLinearGradient(0, 256, 0, 0);
   baseGrad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
   baseGrad.addColorStop(0.18, 'rgba(244, 114, 182, 0.85)');
@@ -348,7 +377,6 @@ function createDarkPillarTexture(): THREE.CanvasTexture {
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, 512, 256);
 
-  // 위로 솟구치는 마젠타-화이트 줄기 (좌우 경계 이음새 없게 반복 그리기)
   const streakCount = 18;
   for (let i = 0; i < streakCount; i += 1) {
     const x = (i / streakCount) * 512;
@@ -408,10 +436,230 @@ function createDarkSlashBurstTexture(): THREE.CanvasTexture {
   return finalizeTexture(canvas);
 }
 
+// --- Shiroko*Terror EX ("화력 강화") 전용 텍스처 & 각진 파편 지오메트리 (영상 00:07.500 ~ 00:08.500) ---
+
+function createCyanShardGeoA(): THREE.BufferGeometry {
+  // 길고 날카로운 비대칭 단검/유리 가시 조각
+  const geo = new THREE.BufferGeometry();
+  const vertices = new Float32Array([
+    0.0, 0.56, 0.0, // 0 top tip
+    -0.24, -0.04, 0.0, // 1 left
+    0.18, 0.08, 0.0, // 2 right
+    0.02, 0.04, 0.045, // 3 front ridge
+    -0.02, 0.04, -0.045, // 4 back ridge
+    -0.06, -0.34, 0.0, // 5 bottom tip
+  ]);
+  const indices = [
+    0, 1, 3,
+    0, 3, 2,
+    0, 2, 4,
+    0, 4, 1,
+    5, 3, 1,
+    5, 2, 3,
+    5, 4, 2,
+    5, 1, 4,
+  ];
+  geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createCyanShardGeoB(): THREE.BufferGeometry {
+  // 깨진 비대칭 삼각형 결정/유리 조각 (얇은 3D 쐐기형)
+  const geo = new THREE.BufferGeometry();
+  const vertices = new Float32Array([
+    -0.32, -0.22, 0.025, // 0 front A
+    0.36, -0.08, 0.025, // 1 front B
+    -0.04, 0.34, 0.025, // 2 front C
+    -0.32, -0.22, -0.025, // 3 back A
+    0.36, -0.08, -0.025, // 4 back B
+    -0.04, 0.34, -0.025, // 5 back C
+  ]);
+  const indices = [
+    0, 1, 2,
+    3, 5, 4,
+    0, 3, 4,
+    0, 4, 1,
+    1, 4, 5,
+    1, 5, 2,
+    2, 5, 3,
+    2, 3, 0,
+  ];
+  geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createCyanShardGeoC(): THREE.BufferGeometry {
+  // 각진 비대칭 사각형 파편 조각
+  const geo = new THREE.BufferGeometry();
+  const vertices = new Float32Array([
+    -0.18, -0.32, 0.02, // 0 front
+    0.26, -0.14, 0.02, // 1 front
+    0.14, 0.32, 0.02, // 2 front
+    -0.24, 0.12, 0.02, // 3 front
+    -0.18, -0.32, -0.02, // 4 back
+    0.26, -0.14, -0.02, // 5 back
+    0.14, 0.32, -0.02, // 6 back
+    -0.24, 0.12, -0.02, // 7 back
+  ]);
+  const indices = [
+    0, 1, 2,
+    0, 2, 3,
+    4, 6, 5,
+    4, 7, 6,
+    0, 4, 5,
+    0, 5, 1,
+    1, 5, 6,
+    1, 6, 2,
+    2, 6, 7,
+    2, 7, 3,
+    3, 7, 4,
+    3, 4, 0,
+  ];
+  geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createCyanInkSwirlTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas2D(512, 512);
+  const cx = 256;
+  const cy = 256;
+
+  drawBrushArcOnCtx(ctx, cx, cy, 0.1, 2.6, 108, 174, 40, 'rgba(8, 47, 73, 0.68)', 0.68);
+  drawBrushArcOnCtx(ctx, cx, cy, 2.25, 2.5, 112, 180, 38, 'rgba(12, 74, 110, 0.62)', 0.72);
+  drawBrushArcOnCtx(ctx, cx, cy, 4.35, 2.35, 104, 168, 34, 'rgba(8, 47, 73, 0.68)', 0.7);
+
+  drawBrushArcOnCtx(ctx, cx, cy, 0.0, 2.7, 106, 168, 32, 'rgba(4, 7, 15, 0.96)', 0.68);
+  drawBrushArcOnCtx(ctx, cx, cy, 2.1, 2.65, 112, 176, 28, 'rgba(3, 6, 14, 0.95)', 0.7);
+  drawBrushArcOnCtx(ctx, cx, cy, 4.2, 2.45, 102, 162, 26, 'rgba(4, 7, 15, 0.94)', 0.7);
+  drawBrushArcOnCtx(ctx, cx, cy, 1.05, 1.85, 152, 212, 16, 'rgba(4, 7, 15, 0.9)', 0.76);
+  drawBrushArcOnCtx(ctx, cx, cy, 4.45, 1.8, 156, 216, 14, 'rgba(4, 7, 15, 0.9)', 0.76);
+
+  const spikes = 14;
+  for (let i = 0; i < spikes; i += 1) {
+    const a = (i / spikes) * Math.PI * 2 + (i % 2) * 0.12;
+    const baseR = 136 + (i % 3) * 16;
+    const tipR = baseR + 48 + (i % 4) * 14;
+    const tipA = a + 0.38;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(8, 47, 73, 0.84)' : 'rgba(3, 6, 14, 0.95)';
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a - 0.055) * baseR, cy + Math.sin(a - 0.055) * baseR);
+    ctx.quadraticCurveTo(
+      cx + Math.cos(a + 0.22) * ((baseR + tipR) * 0.54),
+      cy + Math.sin(a + 0.22) * ((baseR + tipR) * 0.54),
+      cx + Math.cos(tipA) * tipR,
+      cy + Math.sin(tipA) * tipR,
+    );
+    ctx.quadraticCurveTo(
+      cx + Math.cos(a + 0.15) * ((baseR + tipR) * 0.5),
+      cy + Math.sin(a + 0.15) * ((baseR + tipR) * 0.5),
+      cx + Math.cos(a + 0.055) * baseR,
+      cy + Math.sin(a + 0.055) * baseR,
+    );
+    ctx.closePath();
+    ctx.fill();
+
+    const dr = tipR + 8 + (i % 3) * 7;
+    const da = tipA + 0.06;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(da) * dr, cy + Math.sin(da) * dr, 2.8 + (i % 3) * 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.globalCompositeOperation = 'destination-out';
+  const cutout = ctx.createRadialGradient(cx, cy, 34, cx, cy, 86);
+  cutout.addColorStop(0, 'rgba(0, 0, 0, 1)');
+  cutout.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = cutout;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 86, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+
+  return finalizeTexture(canvas);
+}
+
+function createCyanFloorGlowTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas2D(256, 256);
+  const cx = 128;
+  const cy = 128;
+
+  const g = ctx.createRadialGradient(cx, cy, 12, cx, cy, 122);
+  g.addColorStop(0, 'rgba(240, 249, 255, 0.25)');
+  g.addColorStop(0.42, 'rgba(224, 242, 254, 0.9)');
+  g.addColorStop(0.62, 'rgba(56, 189, 248, 0.88)');
+  g.addColorStop(0.8, 'rgba(2, 132, 199, 0.42)');
+  g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+
+  drawBrushArcOnCtx(ctx, cx, cy, 0.4, 2.2, 68, 88, 12, 'rgba(240, 249, 255, 0.68)', 0.8, 28);
+  drawBrushArcOnCtx(ctx, cx, cy, 3.5, 2.2, 70, 90, 11, 'rgba(186, 230, 253, 0.62)', 0.8, 28);
+
+  return finalizeTexture(canvas);
+}
+
+function createCyanSlashArcTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas2D(512, 512);
+  const cx = 256;
+  const cy = 256;
+
+  drawBrushArcOnCtx(ctx, cx, cy, 0.15, 2.35, 148, 174, 34, 'rgba(14, 165, 233, 0.56)', 0.72);
+  drawBrushArcOnCtx(ctx, cx, cy, 3.28, 2.35, 148, 174, 34, 'rgba(14, 165, 233, 0.56)', 0.72);
+
+  drawBrushArcOnCtx(ctx, cx, cy, 0.25, 2.2, 152, 176, 18, 'rgba(56, 189, 248, 0.94)', 0.7);
+  drawBrushArcOnCtx(ctx, cx, cy, 3.38, 2.2, 152, 176, 18, 'rgba(56, 189, 248, 0.94)', 0.7);
+
+  drawBrushArcOnCtx(ctx, cx, cy, 0.4, 1.95, 155, 178, 8, 'rgba(240, 249, 255, 0.98)', 0.68);
+  drawBrushArcOnCtx(ctx, cx, cy, 3.55, 1.95, 155, 178, 8, 'rgba(240, 249, 255, 0.98)', 0.68);
+
+  drawBrushArcOnCtx(ctx, cx, cy, 1.05, 1.9, 126, 148, 12, 'rgba(254, 240, 138, 0.86)', 0.76);
+  drawBrushArcOnCtx(ctx, cx, cy, 4.18, 1.9, 126, 148, 12, 'rgba(254, 240, 138, 0.86)', 0.76);
+  drawBrushArcOnCtx(ctx, cx, cy, 1.25, 1.55, 128, 148, 5, 'rgba(255, 255, 255, 0.92)', 0.76);
+  drawBrushArcOnCtx(ctx, cx, cy, 4.38, 1.55, 128, 148, 5, 'rgba(255, 255, 255, 0.92)', 0.76);
+
+  return finalizeTexture(canvas);
+}
+
+function createCyanDarkArcTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas2D(512, 512);
+  const cx = 256;
+  const cy = 256;
+
+  drawBrushArcOnCtx(ctx, cx, cy, 0.55, 2.55, 144, 184, 34, 'rgba(8, 47, 73, 0.72)', 0.7);
+  drawBrushArcOnCtx(ctx, cx, cy, 3.68, 2.5, 146, 188, 34, 'rgba(8, 47, 73, 0.72)', 0.7);
+
+  drawBrushArcOnCtx(ctx, cx, cy, 0.45, 2.65, 140, 180, 24, 'rgba(3, 6, 14, 0.96)', 0.66);
+  drawBrushArcOnCtx(ctx, cx, cy, 3.58, 2.6, 142, 184, 24, 'rgba(3, 6, 14, 0.96)', 0.66);
+  drawBrushArcOnCtx(ctx, cx, cy, 2.1, 1.25, 168, 206, 12, 'rgba(4, 7, 15, 0.9)', 0.74);
+  drawBrushArcOnCtx(ctx, cx, cy, 5.2, 1.25, 168, 206, 12, 'rgba(4, 7, 15, 0.9)', 0.74);
+
+  const drops = [
+    [0.25, 198, 4.2],
+    [1.8, 206, 3.4],
+    [3.35, 202, 4.5],
+    [4.95, 210, 3.2],
+    [2.65, 214, 2.6],
+    [5.8, 212, 2.8],
+  ];
+  ctx.fillStyle = 'rgba(3, 6, 14, 0.92)';
+  for (const [angle, rad, size] of drops) {
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(angle) * rad, cy + Math.sin(angle) * rad, size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  return finalizeTexture(canvas);
+}
+
 function getDarkLanceAssets(): DarkLanceSharedAssets {
   if (darkLanceAssets) return darkLanceAssets;
 
-  // Tail at z = -0.82, head tip at z = +0.18 (growIn 시 총구 뒤로 안 뚫리게 설계)
   const ribbonGeo = new THREE.PlaneGeometry(1, 1);
   ribbonGeo.translate(-0.32, 0, 0);
   ribbonGeo.rotateY(-Math.PI / 2);
@@ -474,6 +722,148 @@ function getDarkAuraAssets(): DarkAuraSharedAssets {
   return darkAuraAssets;
 }
 
+function getCyanAuraAssets(): CyanAuraSharedAssets {
+  if (cyanAuraAssets) return cyanAuraAssets;
+
+  cyanAuraAssets = {
+    discGeo: new THREE.PlaneGeometry(1, 1),
+    shardGeos: [createCyanShardGeoA(), createCyanShardGeoB(), createCyanShardGeoC()],
+    inkSwirlTex: createCyanInkSwirlTexture(),
+    floorGlowTex: createCyanFloorGlowTexture(),
+    slashArcTex: createCyanSlashArcTexture(),
+    darkArcTex: createCyanDarkArcTexture(),
+  };
+
+  return cyanAuraAssets;
+}
+
+function buildCyanShatterShards(cAssets: CyanAuraSharedAssets): CyanAuraExtra {
+  const shardsGroup = new THREE.Group();
+  shardsGroup.userData.sharedAsset = true;
+  const shards: CyanShardParticle[] = [];
+
+  const singlePalette = [0x050914, 0x0b1730, 0x0ea5e9, 0x38bdf8, 0xbae6fd, 0xe0f2fe];
+
+  const spawnShard = (
+    index: number,
+    totalInWave: number,
+    wave: 1 | 2,
+    heroRimmed: boolean,
+  ): void => {
+    const geo = cAssets.shardGeos[Math.floor(Math.random() * cAssets.shardGeos.length)];
+    const angle =
+      (index / totalInWave) * Math.PI * 2 + (Math.random() - 0.5) * (Math.PI / totalInWave) * 1.1;
+    const startR = wave === 1 ? 0.34 + Math.random() * 0.42 : 0.42 + Math.random() * 0.5;
+    const x = Math.cos(angle) * startR;
+    const z = Math.sin(angle) * startR;
+    const y = wave === 1 ? 0.32 + Math.random() * 0.85 : 0.48 + Math.random() * 0.88;
+
+    const speed =
+      wave === 1
+        ? (heroRimmed ? 3.8 : 3.2) + Math.random() * 2.8
+        : 3.9 + Math.random() * 3.1;
+    const vy = wave === 1 ? 1.6 + Math.random() * 2.6 : 1.9 + Math.random() * 2.8;
+
+    const baseScale = heroRimmed
+      ? 0.42 + Math.random() * 0.2
+      : wave === 1
+        ? 0.24 + Math.random() * 0.24
+        : 0.14 + Math.random() * 0.18;
+
+    let obj: THREE.Object3D;
+    let coreMat: THREE.MeshBasicMaterial;
+    let rimMat: THREE.MeshBasicMaterial | null = null;
+
+    if (heroRimmed) {
+      const pair = new THREE.Group();
+      pair.userData.sharedAsset = true;
+
+      rimMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const rimMesh = new THREE.Mesh(geo, rimMat);
+      rimMesh.scale.set(1.26, 1.22, 1.35);
+      rimMesh.renderOrder = 3;
+      rimMesh.userData.sharedAsset = true;
+      pair.add(rimMesh);
+
+      coreMat = new THREE.MeshBasicMaterial({
+        color: 0x050914,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const coreMesh = new THREE.Mesh(geo, coreMat);
+      coreMesh.renderOrder = 4;
+      coreMesh.userData.sharedAsset = true;
+      pair.add(coreMesh);
+
+      obj = pair;
+    } else {
+      const color = singlePalette[Math.floor(Math.random() * singlePalette.length)];
+      coreMat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(geo, coreMat);
+      mesh.renderOrder = color === 0x050914 || color === 0x0b1730 ? 4 : 3;
+      mesh.userData.sharedAsset = true;
+      obj = mesh;
+    }
+
+    obj.position.set(x, y, z);
+    obj.rotation.set(
+      Math.random() * Math.PI * 2,
+      Math.random() * Math.PI * 2,
+      Math.random() * Math.PI * 2,
+    );
+    obj.visible = false;
+    shardsGroup.add(obj);
+
+    shards.push({
+      obj,
+      coreMat,
+      rimMat,
+      delay: wave === 1 ? Math.random() * 0.06 : 0.12 + Math.random() * 0.1,
+      life: wave === 1 ? 0.56 + Math.random() * 0.3 : 0.42 + Math.random() * 0.26,
+      x,
+      y,
+      z,
+      vx: Math.cos(angle) * speed,
+      vy,
+      vz: Math.sin(angle) * speed,
+      rx: (Math.random() - 0.5) * 14,
+      ry: (Math.random() - 0.5) * 14,
+      rz: (Math.random() - 0.5) * 14,
+      baseScale,
+      peakOpacity: heroRimmed ? 0.96 : 0.92,
+    });
+  };
+
+  // 1차 폭발: 검은 코어 + 시안 테두리 2중 히어로 파편 6개
+  for (let i = 0; i < 6; i += 1) {
+    spawnShard(i, 6, 1, true);
+  }
+  // 1차 폭발: 각진 검은색/시안/아이스 화이트 조각 12개
+  for (let i = 0; i < 12; i += 1) {
+    spawnShard(i, 12, 1, false);
+  }
+  // 2차 잔여 폭발: 더 작고 빠르게 튀는 파편 10개
+  for (let i = 0; i < 10; i += 1) {
+    spawnShard(i, 10, 2, false);
+  }
+
+  return { shardsGroup, shards };
+}
+
 function computeExAuraTotalDuration(def: UnitDef, effectiveFireDelay: number): number {
   const ex = def.ex;
   if (!ex) return effectiveFireDelay + 0.5;
@@ -495,6 +885,16 @@ function computeExAuraTotalDuration(def: UnitDef, effectiveFireDelay: number): n
 function clearExAura(visual: UnitVisual): void {
   const aura = visual.exAura;
   if (!aura) return;
+
+  const extra = cyanAuraExtrasMap.get(aura.group);
+  if (extra) {
+    for (const shard of extra.shards) {
+      shard.coreMat.dispose();
+      shard.rimMat?.dispose();
+    }
+    cyanAuraExtrasMap.delete(aura.group);
+  }
+
   visual.root.remove(aura.group);
   aura.inkMat.dispose();
   aura.floorGlowMat.dispose();
@@ -511,6 +911,114 @@ function spawnExAura(
   effectiveFireDelay: number,
 ): void {
   clearExAura(visual);
+
+  if (kind === 'dark_cyan') {
+    const cAssets = getCyanAuraAssets();
+    const group = new THREE.Group();
+    group.userData.sharedAsset = true;
+
+    // 1. 발밑 칠흑색 먹물·연기 소용돌이 (NormalBlending)
+    const inkMat = new THREE.MeshBasicMaterial({
+      map: cAssets.inkSwirlTex,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const inkDisc = new THREE.Mesh(cAssets.discGeo, inkMat);
+    inkDisc.rotation.x = -Math.PI / 2;
+    inkDisc.position.y = 0.055;
+    inkDisc.renderOrder = 1;
+    inkDisc.userData.sharedAsset = true;
+    group.add(inkDisc);
+
+    // 2. 발밑 아이스 시안 광채 (AdditiveBlending)
+    const floorGlowMat = new THREE.MeshBasicMaterial({
+      map: cAssets.floorGlowTex,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const floorGlow = new THREE.Mesh(cAssets.discGeo, floorGlowMat);
+    floorGlow.rotation.x = -Math.PI / 2;
+    floorGlow.position.y = 0.042;
+    floorGlow.renderOrder = 0;
+    floorGlow.userData.sharedAsset = true;
+    group.add(floorGlow);
+
+    // 3. 불꽃 장막 제거 (src/types.ts 호환용 숨김 더미 메쉬)
+    const pillarMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const pillar = new THREE.Mesh(cAssets.discGeo, pillarMat);
+    pillar.visible = false;
+    pillar.userData.sharedAsset = true;
+    group.add(pillar);
+
+    // 4. 기울어진 시안-화이트 + 골드-크림 버프 회전 아크 (AdditiveBlending)
+    const slashRingMat = new THREE.MeshBasicMaterial({
+      map: cAssets.slashArcTex,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const slashRing = new THREE.Mesh(cAssets.discGeo, slashRingMat);
+    slashRing.rotation.x = -Math.PI / 2 + 0.24;
+    slashRing.position.y = 0.68;
+    slashRing.renderOrder = 4;
+    slashRing.visible = false;
+    slashRing.userData.sharedAsset = true;
+    group.add(slashRing);
+
+    // 5. 반대 방향으로 회전하는 기울어진 칠흑색 먹물 발톱 아크 (NormalBlending)
+    const darkRingMat = new THREE.MeshBasicMaterial({
+      map: cAssets.darkArcTex,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const darkRing = new THREE.Mesh(cAssets.discGeo, darkRingMat);
+    darkRing.rotation.x = -Math.PI / 2 - 0.28;
+    darkRing.position.y = 0.62;
+    darkRing.renderOrder = 3;
+    darkRing.visible = false;
+    darkRing.userData.sharedAsset = true;
+    group.add(darkRing);
+
+    // 6. 각진 깨진 파편 버스트 (영상 00:07.833 ~ 00:08.500)
+    const extra = buildCyanShatterShards(cAssets);
+    extra.shardsGroup.visible = !visual.selfHidden;
+    group.add(extra.shardsGroup);
+    cyanAuraExtrasMap.set(group, extra);
+
+    visual.root.add(group);
+    visual.exAura = {
+      kind,
+      group,
+      inkDisc,
+      floorGlow,
+      pillar,
+      slashRing,
+      darkRing,
+      inkMat,
+      floorGlowMat,
+      pillarMat,
+      slashRingMat,
+      darkRingMat,
+      elapsed: 0,
+      fireDelay: Math.max(0.25, effectiveFireDelay),
+      totalDuration: Math.max(1.15, computeExAuraTotalDuration(def, effectiveFireDelay)),
+    };
+    return;
+  }
+
   const assets = getDarkAuraAssets();
   const group = new THREE.Group();
   group.userData.sharedAsset = true;
@@ -625,7 +1133,126 @@ function updateExAura(visual: UnitVisual, dt: number): void {
     return;
   }
 
-  // 1. 발밑 칠흑색 먹물 소용돌이 장판 (전 구간 유지)
+  const hideBodyFx = visual.selfHidden;
+
+  // --- 시로코*테러 EX (dark_cyan) 전용 타이밍: 00:07.500 ~ 00:08.500 ---
+  if (aura.kind === 'dark_cyan') {
+    const burstDur = Math.min(1.05, Math.max(0.75, total * 0.65));
+    const fadeOutStart = Math.max(burstDur * 0.85, total - 0.45);
+    const outro =
+      t > fadeOutStart ? Math.min(1, (t - fadeOutStart) / Math.max(0.05, total - fadeOutStart)) : 0;
+
+    // 1. 발밑 칠흑색 먹물·연기 소용돌이
+    const intro = Math.min(1, t / 0.14);
+    const introEase = 1 - (1 - intro) * (1 - intro) * (1 - intro);
+    const inkShrink = t > burstDur * 0.72 ? Math.min(1, (t - burstDur * 0.72) / 0.35) : 0;
+    const inkScale = (0.85 + introEase * 2.25 - inkShrink * 0.55) * (1 + outro * 0.14);
+    aura.inkDisc.scale.setScalar(Math.max(1.2, inkScale));
+    aura.inkDisc.rotation.z -= dt * (t < burstDur ? 2.6 : 1.0);
+    aura.inkMat.opacity = (t < fadeOutStart ? 0.92 : 0.92 * (1 - outro)) * (0.2 + intro * 0.8);
+
+    // 2. 발밑 아이스 시안 광채
+    const glowIntro = Math.min(1, t / 0.09);
+    const glowDecay = Math.min(1, Math.max(0, (t - 0.12) / (burstDur * 0.58)));
+    const glowScale = 1.55 + glowIntro * 1.95 + glowDecay * 0.4 + Math.sin(t * 10) * 0.08;
+    aura.floorGlow.scale.setScalar(glowScale * (1 + outro * 0.08));
+    aura.floorGlow.rotation.z += dt * 1.4;
+    const baseGlowAlpha = 0.2 + (1 - glowDecay) * 0.76;
+    aura.floorGlowMat.opacity = Math.min(1, baseGlowAlpha) * (1 - outro);
+
+    // 3. 불꽃 장막 제거됨
+    aura.pillar.visible = false;
+
+    // 4. 기울어진 시안-화이트 + 골드-크림 버프 회전 아크
+    const sStart = burstDur * 0.12;
+    const sEnd = burstDur * 0.86;
+    if (!hideBodyFx && t >= sStart && t <= sEnd) {
+      const u = (t - sStart) / Math.max(0.05, sEnd - sStart);
+      const ease = 1 - (1 - u) * (1 - u);
+      aura.slashRing.visible = true;
+      aura.slashRing.rotation.z += dt * 6.4;
+      aura.slashRing.scale.setScalar(1.6 + ease * 1.9);
+      aura.slashRingMat.opacity = (1 - u) * Math.min(1, u * 5.0) * 0.96;
+    } else {
+      aura.slashRing.visible = false;
+    }
+
+    // 5. 반대 방향으로 휘감는 칠흑색 먹물 발톱 아크
+    const dStart = burstDur * 0.08;
+    const dEnd = burstDur * 0.92;
+    if (!hideBodyFx && t >= dStart && t <= dEnd) {
+      const u = (t - dStart) / Math.max(0.05, dEnd - dStart);
+      const env = Math.sin(u ** 0.75 * Math.PI);
+      aura.darkRing.visible = true;
+      aura.darkRing.rotation.z -= dt * 5.2;
+      aura.darkRing.scale.setScalar(1.9 + u * 1.7);
+      aura.darkRingMat.opacity = env * 0.92;
+    } else {
+      aura.darkRing.visible = false;
+    }
+
+    // 6. 각진 깨진 파편 물리 업데이트
+    const extra = cyanAuraExtrasMap.get(aura.group);
+    if (extra) {
+      extra.shardsGroup.visible = !hideBodyFx;
+      if (!hideBodyFx) {
+        const linearDrag = Math.exp(-3.4 * dt);
+        const spinDrag = Math.exp(-1.9 * dt);
+        for (const p of extra.shards) {
+          if (t < p.delay) {
+            p.obj.visible = false;
+            continue;
+          }
+          const age = t - p.delay;
+          if (age >= p.life) {
+            p.obj.visible = false;
+            continue;
+          }
+
+          p.obj.visible = true;
+          p.vy -= 5.8 * dt;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.z += p.vz * dt;
+          p.vx *= linearDrag;
+          p.vz *= linearDrag;
+
+          if (p.y < 0.08) {
+            p.y = 0.08;
+            p.vy = Math.abs(p.vy) * 0.32;
+            p.vx *= 0.76;
+            p.vz *= 0.76;
+            p.rx *= 0.78;
+            p.ry *= 0.78;
+            p.rz *= 0.78;
+          }
+
+          p.obj.position.set(p.x, p.y, p.z);
+          p.obj.rotation.x += p.rx * dt;
+          p.obj.rotation.y += p.ry * dt;
+          p.obj.rotation.z += p.rz * dt;
+          p.rx *= spinDrag;
+          p.ry *= spinDrag;
+          p.rz *= spinDrag;
+
+          const u = age / p.life;
+          const popScale = age < 0.06 ? 0.4 + (age / 0.06) * 0.6 : 1;
+          const shrink = u > 0.65 ? Math.max(0.12, 1 - ((u - 0.65) / 0.35) * 0.88) : 1;
+          p.obj.scale.setScalar(p.baseScale * popScale * shrink);
+
+          const fade = u < 0.12 ? u / 0.12 : u > 0.58 ? 1 - (u - 0.58) / 0.42 : 1;
+          const alpha = Math.max(0, fade * p.peakOpacity);
+          p.coreMat.opacity = alpha;
+          if (p.rimMat) {
+            p.rimMat.opacity = alpha * 0.94;
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  // --- 히나 EX (dark_magenta) 기존 타이밍 유지 ---
   const intro = Math.min(1, t / 0.2);
   const introEase = 1 - (1 - intro) * (1 - intro) * (1 - intro);
   const fadeOutStart = Math.max(fd, total - 0.35);
@@ -635,7 +1262,6 @@ function updateExAura(visual: UnitVisual, dt: number): void {
   aura.inkDisc.rotation.z -= dt * (t < fd ? 2.75 : 1.95);
   aura.inkMat.opacity = (t < fadeOutStart ? 0.96 : 0.96 * (1 - outro)) * (intro * 0.9 + 0.1);
 
-  // 2. 바닥 마젠타 언더 글로우 (차징 때 강하게 터진 후 연사 중 은은하게 맥동)
   const glowScale = 3.9 + Math.sin(t * 9) * 0.18 + (t < fd ? 0.55 : 0);
   aura.floorGlow.scale.setScalar(glowScale * (1 + outro * 0.15));
   let glowAlpha = 0.34 + Math.sin(t * 11) * 0.06;
@@ -644,9 +1270,6 @@ function updateExAura(visual: UnitVisual, dt: number): void {
     glowAlpha = Math.max(glowAlpha, 0.25 + burst * 0.72);
   }
   aura.floorGlowMat.opacity = glowAlpha * (1 - outro);
-
-  // 3. 차징 시 수직 마젠타 기둥 + 수평 섬광 고리 + 어두운 회전 아크 (1인칭 빙의 시 가림 방지)
-  const hideBodyFx = visual.selfHidden;
 
   const pStart = fd * 0.32;
   const pEnd = fd * 1.06;
@@ -1013,7 +1636,12 @@ function transitionToClip(
 function buildNormalizedModel(
   asset: CachedGltfAsset,
   def: UnitDef,
-): { container: THREE.Group; anim: UnitAnimController | null; managedMeshes: ManagedMeshEntry[] } {
+): {
+  container: THREE.Group;
+  anim: UnitAnimController | null;
+  managedMeshes: ManagedMeshEntry[];
+  muzzleNodes: Map<string, THREE.Object3D>;
+} {
   const clonedRoot = SkeletonUtils.clone(asset.gltf.scene);
 
   const targetHeight = def.modelHeight ?? DEFAULT_MODEL_HEIGHT;
@@ -1031,9 +1659,15 @@ function buildNormalizedModel(
   const exShowSet = def.exShowMeshes?.length ? new Set(def.exShowMeshes) : null;
   const altShowSet = def.altForm?.showMeshes?.length ? new Set(def.altForm.showMeshes) : null;
   const managedMeshes: ManagedMeshEntry[] = [];
+  const muzzleNodes = new Map<string, THREE.Object3D>();
 
   clonedRoot.traverse((node) => {
     node.userData.sharedAsset = true;
+    if (node.name && /fire|muzzle/i.test(node.name) && !(node instanceof THREE.Mesh)) {
+      if (!muzzleNodes.has(node.name)) {
+        muzzleNodes.set(node.name, node);
+      }
+    }
     const showOnEx = exShowSet ? exShowSet.has(node.name) : false;
     const showOnAlt = altShowSet ? altShowSet.has(node.name) : false;
     if (showOnEx || showOnAlt) {
@@ -1080,7 +1714,7 @@ function buildNormalizedModel(
     }
   }
 
-  return { container, anim, managedMeshes };
+  return { container, anim, managedMeshes, muzzleNodes };
 }
 
 function makeStdMat(color: number, roughness = 0.55, metalness = 0.12): THREE.MeshStandardMaterial {
@@ -1208,15 +1842,38 @@ function attachExternalModel(visual: UnitVisual, def: UnitDef, asset: CachedGltf
     disposeObject3D(child);
   }
 
-  const { container, anim, managedMeshes } = buildNormalizedModel(asset, def);
+  const { container, anim, managedMeshes, muzzleNodes } = buildNormalizedModel(asset, def);
   visual.modelOffset.add(container);
   visual.usingExternalModel = true;
   visual.anim = anim;
   visual.managedMeshes = managedMeshes;
+  visual.muzzleNodes = muzzleNodes;
   syncManagedMeshes(visual);
 
   const modelHeight = def.modelHeight ?? DEFAULT_MODEL_HEIGHT;
   visual.hpBarGroup.position.y = Math.max(1.95, modelHeight + 0.38);
+}
+
+export function resolveMuzzleWorldPos(
+  unit: RuntimeUnit,
+  nodeNames: readonly string[] | undefined,
+  shotIndex: number,
+  out: THREE.Vector3,
+): boolean {
+  const map = unit.visual.muzzleNodes;
+  if (!map || map.size === 0) return false;
+
+  const node =
+    nodeNames && nodeNames.length > 0
+      ? map.get(nodeNames[shotIndex % nodeNames.length])
+      : map.get('fire_01');
+  if (!node) return false;
+
+  unit.visual.root.position.set(unit.x, unit.y, unit.z);
+  unit.visual.root.rotation.y = unit.yaw;
+  unit.visual.root.updateMatrixWorld(true);
+  node.getWorldPosition(out);
+  return true;
 }
 
 export function createUnitVisual(def: UnitDef, team: Team, unitId: number): UnitVisual {
@@ -1322,6 +1979,7 @@ export function createUnitVisual(def: UnitDef, team: Team, unitId: number): Unit
     modelOffset,
     hitProxy,
     managedMeshes: [],
+    muzzleNodes: new Map(),
     stunRing,
     ragdollPivotY,
     hpBarFill,
@@ -1610,6 +2268,10 @@ export function setUnitSelfHidden(visual: UnitVisual, hidden: boolean): void {
       visual.exAura.pillar.visible = false;
       visual.exAura.slashRing.visible = false;
       visual.exAura.darkRing.visible = false;
+      const extra = cyanAuraExtrasMap.get(visual.exAura.group);
+      if (extra) {
+        extra.shardsGroup.visible = false;
+      }
     }
   }
 }
@@ -1763,6 +2425,7 @@ export function updateUnitVisual(
 
 export function disposeUnitVisual(visual: UnitVisual): void {
   visual.disposed = true;
+  visual.muzzleNodes.clear();
   clearExAura(visual);
   if (visual.anim) {
     detachExListener(visual.anim);
@@ -1838,7 +2501,6 @@ function createTracerCoreTexture(): THREE.CanvasTexture {
 function getTracerAssets(): TracerSharedAssets {
   if (tracerAssets) return tracerAssets;
 
-  // Tail at z = -0.88, nose tip at z = +0.12 (growIn 시 총구 뒤로 안 뚫리게 설계)
   const ribbonGeo = new THREE.PlaneGeometry(1, 1);
   ribbonGeo.translate(-0.38, 0, 0);
   ribbonGeo.rotateY(-Math.PI / 2);
@@ -1927,7 +2589,6 @@ function createDarkLanceVisual(radius: number, length: number): THREE.Group {
     group.add(rim);
   }
 
-  // 정면 각도에서도 칠흑색 심이 비어 보이지 않게 얇은 3D 콘 코어 추가
   const head = new THREE.Mesh(assets.headConeGeo, assets.solidCoreMat);
   head.scale.set(radius, radius, length);
   head.renderOrder = 2;

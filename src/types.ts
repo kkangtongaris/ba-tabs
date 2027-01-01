@@ -19,7 +19,7 @@ export type SpreadPattern = 'sweep' | 'fan' | 'random';
 
 export type ProjectileShape = 'default' | 'missile' | 'dark_lance' | 'tracer';
 
-export type ExAuraKind = 'dark_magenta';
+export type ExAuraKind = 'dark_magenta' | 'dark_cyan';
 
 export interface SpawnOffset {
   right: number;
@@ -50,6 +50,7 @@ export interface SubVolleyDef {
   spreadPattern?: SpreadPattern;
   range?: number;
   spawnOffsets?: SpawnOffset[];
+  muzzleNodeNames?: string[];
 }
 
 export interface UnitAnims {
@@ -102,6 +103,9 @@ export interface ExSkillDef {
   projectileColor?: number;
   muzzleScale?: number;
   muzzleColor?: number;
+  muzzleHeight?: number;
+  muzzleForward?: number;
+  muzzleNodeName?: string;
   impactEffect?: ImpactEffectKind;
   triggersAltForm?: boolean;
   // Optional burst / spread controls.
@@ -124,6 +128,7 @@ export interface ExSkillDef {
   shield?: ExShieldDef;
   projectileShape?: ProjectileShape;
   exAura?: ExAuraKind;
+  subVolleys?: SubVolleyDef[];
 }
 
 export interface UnitAltFormDef {
@@ -167,6 +172,8 @@ export interface UnitDef {
   speed: number;
   radius: number;
   hitHeight: number;
+  muzzleHeight?: number;   // 발사 높이 (미지정 시 hitHeight 사용)
+  muzzleForward?: number;  // 전방 총구 거리 (미지정 시 radius + 0.5 사용)
   attackCooldown: number;
   fireDelay: number;
   projectileSpeed: number;
@@ -199,6 +206,7 @@ export interface UnitDef {
   spawnOffsets?: SpawnOffset[];
   subVolleys?: SubVolleyDef[];
   isDummy?: boolean;
+  muzzleNodeName?: string;   // 미지정 시 'fire_01' 자동 사용
 }
 
 export interface UnitCommand {
@@ -294,6 +302,7 @@ export interface UnitVisual {
   modelOffset: THREE.Group;
   hitProxy: THREE.Mesh;
   managedMeshes: ManagedMeshEntry[];
+  muzzleNodes: Map<string, THREE.Object3D>;
   stunRing: THREE.Mesh;
   ragdollPivotY: number;
   hpBarFill: THREE.Mesh;
@@ -387,6 +396,9 @@ export interface ActiveBurst {
   projectileColor?: number;
   muzzleScale?: number;
   muzzleColor?: number;
+  muzzleHeight?: number;
+  muzzleForward?: number;
+  muzzleNodeNames?: string[];
   impactEffect?: ImpactEffectKind;
   splashRadius: number;
   knockback: number;
