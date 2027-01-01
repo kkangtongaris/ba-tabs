@@ -17,9 +17,8 @@ export interface Vec3Like {
 
 export type SpreadPattern = 'sweep' | 'fan' | 'random';
 
-export type ProjectileShape = 'default' | 'missile' | 'dark_lance' | 'tracer';
-
-export type ExAuraKind = 'dark_magenta' | 'dark_cyan';
+export type ExAuraKind = 'dark_magenta' | 'dark_cyan' | 'hoshino_ex'; // 'hoshino_ex' 추가
+export type ProjectileShape = 'default' | 'missile' | 'tracer' | 'dark_lance' | 'shotgun_blast'; // 'shotgun_blast' 추가
 
 export interface SpawnOffset {
   right: number;

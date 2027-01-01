@@ -40,6 +40,7 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     attackCooldown: 1.25,
     fireDelay: 0.22,
     projectileSpeed: SG.projectileSpeed,
+    projectileShape: 'shotgun_blast',
     knockback: 0.3,
     mass: 3.0,
     verticalSpread: 0.04,
@@ -58,17 +59,19 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     },
     ex: {
       kind: 'projectile',
+      exAura: 'hoshino_ex',
       cooldown: 20,
       damage: 2000,
       projectileSpeed: 22,
       splashRadius: 0,
-      knockback: 2.6,
+      knockback: 2,
       range: SG.defaultRange + 0.5,
       projectileRadius: 0.16,
-      projectileLength: 0.65,
-      projectileColor: 0x38bdf8,
+      projectileLength: 0.9,
+      projectileColor: 0xf97316,
+      projectileShape: 'shotgun_blast',
       muzzleScale: 1.15,
-      muzzleColor: 0x7dd3fc,
+      muzzleColor: 0xfde047,
       pelletsPerShot: 5,
       spreadAngle: 0.785,
       verticalSpread: 0.03,
@@ -77,13 +80,13 @@ export const UNIT_DEFS: readonly UnitDef[] = [
       dashDuration: 2.8,
       dashSpeed: 1.6,
       stunDuration: 1.6,
-      // --- timing-tool.html 복붙 구간 ---
+      // --- 영상(1x) 프레임 기준 타이밍 ---
       animTimeScale: 1,
-      fireDelay: 1.735,
+      fireDelay: 1.8,
       burstCount: 5,
-      burstInterval: 0.888,
-      burstIntervals: [0.974, 0.508, 0.612, 1.459],
-      // 원본 클립(1x): 1.735, 2.710, 3.217, 3.829, 5.288
+      burstInterval: 0.895,
+      burstIntervals: [1.0, 0.5, 0.6, 1.48],
+      // 00:12.5 시전 기준 발사: 1.80, 2.80, 3.30, 3.90, 5.38
       shield: {
         activeStart: 0.2,                // EX 발동 0.2초부터 적용
         activeEnd: 6.5,                  // EX 발동 6.5초까지 적용
