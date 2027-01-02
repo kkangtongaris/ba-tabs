@@ -17,13 +17,25 @@ export interface Vec3Like {
 
 export type SpreadPattern = 'sweep' | 'fan' | 'random';
 
-export type ExAuraKind = 'dark_magenta' | 'dark_cyan' | 'hoshino_ex'; // 'hoshino_ex' 추가
+export type ExAuraKind = 'dark_magenta' | 'dark_cyan' | 'hoshino_ex' | 'neru_ex';
+
 export type ProjectileShape = 'default' | 'missile' | 'tracer' | 'dark_lance' | 'shotgun_blast'; // 'shotgun_blast' 추가
 
 export interface SpawnOffset {
   right: number;
   up: number;
   forward?: number;
+}
+
+export interface DamageFalloffDef {
+  /** 이 거리(m) 이하일 때 nearMult 적용 */
+  nearDist: number;
+  /** 이 거리(m) 이상일 때 farMult 적용 */
+  farDist: number;
+  /** 근거리 피해 배율 */
+  nearMult: number;
+  /** 원거리 피해 배율 */
+  farMult: number;
 }
 
 export interface SubVolleyDef {
@@ -105,6 +117,7 @@ export interface ExSkillDef {
   muzzleHeight?: number;
   muzzleForward?: number;
   muzzleNodeName?: string;
+  muzzleNodeNames?: string[];
   impactEffect?: ImpactEffectKind;
   triggersAltForm?: boolean;
   // Optional burst / spread controls.
@@ -125,9 +138,12 @@ export interface ExSkillDef {
   fireOnExStep?: number;
   // Optional frontal shield deflection & splash mitigation while casting EX.
   shield?: ExShieldDef;
+  // Optional distance-based projectile damage multiplier (EX only).
+  damageFalloff?: DamageFalloffDef;
   projectileShape?: ProjectileShape;
   exAura?: ExAuraKind;
   subVolleys?: SubVolleyDef[];
+  aiCastRange?: number;
 }
 
 export interface UnitAltFormDef {
@@ -206,6 +222,8 @@ export interface UnitDef {
   subVolleys?: SubVolleyDef[];
   isDummy?: boolean;
   muzzleNodeName?: string;   // 미지정 시 'fire_01' 자동 사용
+  muzzleNodeNames?: string[];
+  preferredMaxRangeRatio?: number;
 }
 
 export interface UnitCommand {
@@ -363,6 +381,7 @@ export interface RuntimeProjectile {
   vz: number;
   gravity: number;
   damage: number;
+  damageFalloff?: DamageFalloffDef;
   knockback: number;
   splashRadius: number;
   hitRadius: number;
@@ -370,6 +389,7 @@ export interface RuntimeProjectile {
   explosionColor: number;
   impactEffect: ImpactEffectKind;
   age: number;
+  traveled: number;
   maxAge: number;
   mesh: THREE.Object3D;
   ricocheted?: boolean;
@@ -389,6 +409,7 @@ export interface ActiveBurst {
   verticalSpread: number;
   spreadPattern: SpreadPattern;
   damage: number;
+  damageFalloff?: DamageFalloffDef;
   projectileSpeed: number;
   projectileRadius?: number;
   projectileLength?: number;

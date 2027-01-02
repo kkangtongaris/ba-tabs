@@ -148,7 +148,7 @@ export const UNIT_DEFS: readonly UnitDef[] = [
       damage: 500, // 총량 유지 (140발 × 1.5 = 210)
       projectileSpeed: 30,
       splashRadius: 0,
-      knockback: 0.65, // 한 번 발사당 2.6 유지 (4발 × 0.65)
+      knockback: 0.8, // 한 번 발사당 2.6 유지 (4발 × 0.65)
       range: 16,
       projectileRadius: 0.14,
       projectileLength: 3.4, // 긴 검은 창/바늘 형태
@@ -291,6 +291,75 @@ export const UNIT_DEFS: readonly UnitDef[] = [
           ],
         },
       ],
+    },
+  },
+  {
+    id: 'neru',
+    label: '네루',
+    weaponType: 'SMG',
+    attackKind: 'projectile',
+    maxHp: 100000,
+    damage: 1000,
+    range: 7.5,
+    preferredMinRangeRatio: 0.25, // 1.875m 미만이면 뒤로 빠짐
+    preferredMaxRangeRatio: 0.36, // 2.7m까지 파고듦 (0.25보다 넉넉히 커서 떨림 방지)
+    speed: 10,
+    radius: 0.62,
+    hitHeight: 0.92,
+    attackCooldown: 1.0,
+    fireDelay: 0.18,
+    burstCount: 6,
+    burstInterval: 0.075,
+    projectileSpeed: 30,
+    projectileShape: 'tracer',
+    knockback: 0.01,
+    mass: 1.4,
+    verticalSpread: 0.04,
+    spreadPattern: 'random',
+    modelPath: './models/Neru.glb',
+    muzzleNodeNames: ['fire_01', 'fire_02'],
+    modelHeight: 1.46,
+    modelYawOffset: 0,
+    anims: {
+      idle: 'Normal_Idle',
+      move: 'Move_Ing',
+      attack: 'Normal_Attack_Ing',
+      ex: 'Exs',
+      stun: 'Vital_Panic',
+    },
+    ex: {
+      kind: 'projectile',
+      exAura: 'neru_ex',
+      cooldown: 10,
+      damage: 1000,
+      projectileSpeed: 34,
+      splashRadius: 0,
+      knockback: 0.01,
+      range: 9.0,
+      aiCastRange: 2.8, // 중심 거리 2.8m 이내까지 붙었을 때 EX 시전 (총구 기준 nearDist 2.5m 안쪽)
+      projectileRadius: 0.14,
+      projectileLength: 1.45,
+      projectileColor: 0xf59e0b,
+      projectileShape: 'tracer',
+      muzzleScale: 0.0, // neru_ex 내부에 쌍권총 전용 머즐 리그가 들어있어 기본 플래시는 0 권장
+      muzzleColor: 0xfde047,
+      muzzleNodeNames: ['fire_01', 'fire_02'],
+      pelletsPerShot: 1,
+      spreadAngle: 0.14,
+      verticalSpread: 0.05,
+      spreadPattern: 'random',
+      damageFalloff: {
+        nearDist: 2.5,
+        farDist: 7.5,
+        nearMult: 1.5,
+        farMult: 0.55,
+      },
+      // --- 영상(1x) 프레임 기준 타이밍 ---
+      animTimeScale: 1,
+      fireDelay: 0.75,
+      burstCount: 60,
+      burstInterval: 0.044,
+      // 시전 0.00 → 회전 베기 ~0.55 → 사격 0.75~3.35(60타) → 잔상 종료 3.81
     },
   },
 ];

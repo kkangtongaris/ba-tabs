@@ -75,15 +75,29 @@ export function computeAiCommand(
     };
   }
 
-  const exRange = unit.def.ex ? (unit.def.ex.range ?? activeStats.range) : 0;
-  const shouldCastEx = Boolean(unit.def.ex && unit.exCooldown <= 0 && dist <= exRange);
+  const ex = unit.def.ex;
+  const exRange = ex ? (ex.range ?? activeStats.range) : 0;
+  const customExCastRange = ex?.aiCastRange;
+  const exCastRange =
+    customExCastRange !== undefined
+      ? Math.min(exRange, Math.max(customExCastRange, unit.def.radius + target.def.radius + 0.4))
+      : exRange;
+  const exReady = Boolean(ex && unit.exCooldown <= 0);
+  const shouldCastEx = exReady && dist <= exCastRange;
 
   let moveX = 0;
   let moveZ = 0;
 
-  // Approach until inside range; backpedal when UnitDef defines a minimum preferred range ratio.
+  // Approach until inside preferred range; backpedal when closer than preferredMinRangeRatio.
   const minRatio = unit.def.preferredMinRangeRatio;
-  if (dist > effectiveRange * 0.94) {
+  const maxRatio = unit.def.preferredMaxRangeRatio ?? 0.94;
+  let approachDist = effectiveRange * maxRatio;
+
+  if (exReady && customExCastRange !== undefined && exCastRange < approachDist) {
+    approachDist = exCastRange * 0.94;
+  }
+
+  if (dist > approachDist) {
     moveX = aimX;
     moveZ = aimZ;
   } else if (minRatio !== undefined && dist < effectiveRange * minRatio) {

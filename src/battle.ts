@@ -1744,6 +1744,7 @@ export class BattleSimulator {
         verticalSpread: ex.verticalSpread ?? 0,
         spreadPattern: ex.spreadPattern ?? 'sweep',
         damage: ex.damage,
+        damageFalloff: ex.damageFalloff ? { ...ex.damageFalloff } : undefined,
         projectileSpeed: ex.projectileSpeed,
         projectileRadius: ex.projectileRadius,
         projectileLength: ex.projectileLength,
@@ -1753,11 +1754,15 @@ export class BattleSimulator {
         muzzleColor: ex.muzzleColor ?? weaponProfile.muzzleColor,
         muzzleHeight: ex.muzzleHeight ?? def.hitHeight,
         muzzleForward: ex.muzzleForward ?? def.radius + 0.5,
-        muzzleNodeNames: ex.muzzleNodeName
-          ? [ex.muzzleNodeName]
-          : ex.kind === 'projectile' && def.muzzleNodeName
-            ? [def.muzzleNodeName]
-            : undefined,
+        muzzleNodeNames: ex.muzzleNodeNames
+          ? [...ex.muzzleNodeNames]
+          : ex.muzzleNodeName
+            ? [ex.muzzleNodeName]
+            : ex.kind === 'projectile' && def.muzzleNodeNames
+              ? [...def.muzzleNodeNames]
+              : ex.kind === 'projectile' && def.muzzleNodeName
+                ? [def.muzzleNodeName]
+                : undefined,
         impactEffect:
           ex.impactEffect ?? (ex.kind === 'arc_aoe' ? 'explosion' : weaponProfile.impactEffect),
         splashRadius: ex.splashRadius ?? (ex.kind === 'arc_aoe' ? 4.2 : 0),
@@ -1907,7 +1912,11 @@ export class BattleSimulator {
         muzzleColor: activeStats.muzzleColor,
         muzzleHeight: def.muzzleHeight ?? def.hitHeight,
         muzzleForward: def.muzzleForward ?? def.radius + 0.5,
-        muzzleNodeNames: def.muzzleNodeName ? [def.muzzleNodeName] : undefined,
+        muzzleNodeNames: def.muzzleNodeNames
+          ? [...def.muzzleNodeNames]
+          : def.muzzleNodeName
+            ? [def.muzzleNodeName]
+            : undefined,
         impactEffect: activeStats.impactEffect,
         splashRadius:
           def.attackKind === 'arc_aoe'
@@ -2078,7 +2087,8 @@ export class BattleSimulator {
         const nodeList =
           burst.muzzleNodeNames ?? (hasSpawnOffsets ? undefined : ['fire_01']);
 
-        if (nodeList && resolveMuzzleWorldPos(unit, nodeList, burst.shotsFired, this.tmpMuzzlePos)) {
+        const shotSeq = burst.shotsFired * burst.pelletsPerShot + pelletIndex;
+        if (nodeList && resolveMuzzleWorldPos(unit, nodeList, shotSeq, this.tmpMuzzlePos)) {
           startX = this.tmpMuzzlePos.x;
           startY = Math.max(0.1, this.tmpMuzzlePos.y);
           startZ = this.tmpMuzzlePos.z;
@@ -2128,17 +2138,20 @@ export class BattleSimulator {
 
         if (pelletIndex === 0) {
           const profile = WEAPON_PROFILES[def.weaponType];
-          this.effects.spawnMuzzleFlash(
-            startX,
-            startY,
-            startZ,
-            dirX,
-            dirY,
-            dirZ,
-            burst.muzzleColor ?? profile.muzzleColor,
-            burst.muzzleScale ?? profile.muzzleScale,
-            burst.impactEffect,
-          );
+          const muzzleScale = burst.muzzleScale ?? profile.muzzleScale;
+          if (muzzleScale > 0) {
+            this.effects.spawnMuzzleFlash(
+              startX,
+              startY,
+              startZ,
+              dirX,
+              dirY,
+              dirZ,
+              burst.muzzleColor ?? profile.muzzleColor,
+              muzzleScale,
+              burst.impactEffect,
+            );
+          }
         }
 
         // Rotate direction by horizontal yawOffset and add vertical pitchOffset.
@@ -2168,6 +2181,7 @@ export class BattleSimulator {
             vz: dirZ * speed,
             gravity: 0,
             damage: burst.damage,
+            damageFalloff: burst.damageFalloff,
             knockback: burst.knockback,
             splashRadius: burst.splashRadius,
             hitRadius: radius,
@@ -2223,7 +2237,7 @@ export class BattleSimulator {
       const vy = (targetY - startY + 0.5 * ARC_GRAVITY * flightTime * flightTime) / flightTime;
       const radius = burst.projectileRadius ?? 0.42;
 
-      if (pelletIndex === 0 && burst.muzzleScale !== undefined) {
+      if (pelletIndex === 0 && burst.muzzleScale !== undefined && burst.muzzleScale > 0) {
         const profile = WEAPON_PROFILES[def.weaponType];
         this.effects.spawnMuzzleFlash(
           startX,
@@ -2249,6 +2263,7 @@ export class BattleSimulator {
           vz,
           gravity: ARC_GRAVITY,
           damage: burst.damage,
+          damageFalloff: burst.damageFalloff,
           knockback: burst.knockback,
           splashRadius: burst.splashRadius,
           hitRadius: radius,
@@ -2324,7 +2339,7 @@ export class BattleSimulator {
   }
 
   private spawnProjectile(
-    params: Omit<RuntimeProjectile, 'id' | 'age' | 'mesh'>,
+    params: Omit<RuntimeProjectile, 'id' | 'age' | 'traveled' | 'mesh'>,
     visualRadius?: number,
     visualColor?: number,
     visualLength?: number,
@@ -2351,8 +2366,24 @@ export class BattleSimulator {
       ...params,
       id: this.nextProjectileId++,
       age: 0,
+      traveled: 0,
       mesh,
     });
+  }
+
+  private computeProjectileDamage(p: RuntimeProjectile): number {
+    const falloff = p.damageFalloff;
+    if (!falloff) return p.damage;
+
+    const span = falloff.farDist - falloff.nearDist;
+    const t =
+      span <= 1e-6
+        ? p.traveled <= falloff.nearDist
+          ? 0
+          : 1
+        : THREE.MathUtils.clamp((p.traveled - falloff.nearDist) / span, 0, 1);
+    const mult = THREE.MathUtils.lerp(falloff.nearMult, falloff.farMult, t);
+    return p.damage * mult;
   }
 
   private stepProjectiles(dt: number): void {
@@ -2367,6 +2398,11 @@ export class BattleSimulator {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
+      const segX = p.x - prevX;
+      const segY = p.y - prevY;
+      const segZ = p.z - prevZ;
+      const fullStepDist = Math.hypot(segX, segY, segZ);
+
       p.mesh.position.set(p.x, p.y, p.z);
       if (p.mesh.userData.growIn) {
         p.mesh.scale.z = Math.min(1, 0.22 + (p.age / 0.065) * 0.78);
@@ -2375,8 +2411,6 @@ export class BattleSimulator {
       let remove = p.age >= p.maxAge || Math.abs(p.x) > HALF_W + 6 || Math.abs(p.z) > HALF_D + 6;
 
       if (!remove && p.kind === 'projectile') {
-        const segX = p.x - prevX;
-        const segZ = p.z - prevZ;
         const segLenSq = segX * segX + segZ * segZ;
         let bestTarget: RuntimeUnit | null = null;
         let bestT = Infinity;
@@ -2412,6 +2446,7 @@ export class BattleSimulator {
         }
 
         if (bestTarget) {
+          p.traveled += Math.hypot(bestX - prevX, bestY - prevY, bestZ - prevZ);
           p.x = bestX;
           p.y = bestY;
           p.z = bestZ;
@@ -2421,10 +2456,16 @@ export class BattleSimulator {
             this.detonateSplash(p);
             remove = true;
           } else if (this.tryReflectProjectile(bestTarget, p)) {
-            // 도탄 성공: 탄환 유지(remove = false), 같은 프레임에 다른 유닛에 바로 맞는 것만 방지
+            // 도탄 성공: 탄환 유지(remove = false), traveled는 리셋하지 않고 계속 누적
           } else {
             const speed = Math.hypot(p.vx, p.vz) || 1;
-            this.applyDamage(bestTarget, p.damage, p.vx / speed, p.vz / speed, p.knockback);
+            this.applyDamage(
+              bestTarget,
+              this.computeProjectileDamage(p),
+              p.vx / speed,
+              p.vz / speed,
+              p.knockback,
+            );
             if (p.stunDuration > 0) {
               this.applyStun(bestTarget, p.stunDuration);
             }
@@ -2450,6 +2491,8 @@ export class BattleSimulator {
             );
             remove = true;
           }
+        } else {
+          p.traveled += fullStepDist;
         }
 
         if (!remove && p.splashRadius > 0 && p.y <= 0.16 && p.vy <= 0) {
@@ -2471,6 +2514,7 @@ export class BattleSimulator {
           remove = true;
         }
       } else if (!remove && p.kind === 'arc_aoe') {
+        p.traveled += fullStepDist;
         if (p.y <= 0.16 && p.vy < 0) {
           this.detonateSplash(p);
           remove = true;
@@ -2531,10 +2575,12 @@ export class BattleSimulator {
     dirZ /= norm;
 
     const totalSpeed = Math.hypot(p.vx, p.vy, p.vz) || origHorizSpeed;
-    const blockedDmg = p.damage * (shield.blockedDamageMultiplier ?? 0);
+    const hitDamage = this.computeProjectileDamage(p);
+    const blockedDmg = hitDamage * (shield.blockedDamageMultiplier ?? 0);
     const blockedKb = p.knockback * (shield.blockedKnockbackMultiplier ?? 0.25);
 
     // 반사 탄 상태 갱신 (팀 전환 + 재반사 방지 + 스턴 제거 + 수명 재설정)
+    // p.traveled와 p.damageFalloff는 초기화하지 않고 유지해 반사 후에도 누적 이동거리 기준으로 배율 계산
     p.team = target.team;
     p.ricocheted = true;
     p.damage *= shield.reflectDamageMultiplier ?? 0.3;
@@ -2571,6 +2617,7 @@ export class BattleSimulator {
   }
 
   private detonateSplash(p: RuntimeProjectile): void {
+    const baseDamage = this.computeProjectileDamage(p);
     const expY = Math.max(0.22, p.y);
     if (p.impactEffect === 'flame') {
       this.effects.spawnImpact(
@@ -2608,7 +2655,7 @@ export class BattleSimulator {
       const splashKbMult = activeShield ? (activeShield.splashKnockbackMultiplier ?? 0.5) : 1;
       this.applyDamage(
         target,
-        p.damage * damageScale * splashDmgMult,
+        baseDamage * damageScale * splashDmgMult,
         dirX,
         dirZ,
         p.knockback * knockbackScale * splashKbMult,
