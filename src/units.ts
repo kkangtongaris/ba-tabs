@@ -48,7 +48,7 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     hiddenMeshes: ['Hoshino_Original_Shield_Weapon_1'],
     exShowMeshes: ['Hoshino_Original_Shield_Weapon_1'],
     modelPath: './models/Hoshino.glb',
-    modelHeight: 1.65,
+    modelHeight: 1.5,
     modelYawOffset: 0,
     anims: {
       idle: 'Normal_Idle',
@@ -313,7 +313,7 @@ export const UNIT_DEFS: readonly UnitDef[] = [
     projectileSpeed: 30,
     projectileShape: 'tracer',
     knockback: 0.01,
-    mass: 1.4,
+    mass: 1.0,
     verticalSpread: 0.04,
     spreadPattern: 'random',
     modelPath: './models/Neru.glb',
@@ -345,8 +345,8 @@ export const UNIT_DEFS: readonly UnitDef[] = [
       muzzleColor: 0xfde047,
       muzzleNodeNames: ['fire_01', 'fire_02'],
       pelletsPerShot: 1,
-      spreadAngle: 0.14,
-      verticalSpread: 0.05,
+      spreadAngle: 0.2,
+      verticalSpread: 0.08,
       spreadPattern: 'random',
       damageFalloff: {
         nearDist: 2.5,
